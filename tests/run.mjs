@@ -68,6 +68,33 @@ try {
   await page.locator('#export').click();
   assert.equal((await downloaded).suggestedFilename(), '가상_발주통합.xlsx');
 
+  const newProductCsv = (await readFile(example('demo-cafe24.csv'), 'utf8')).replace('B-30', 'B-30-NEW');
+  await page.locator('#cafe').setInputFiles({
+    name: 'demo-new-product.csv', mimeType: 'text/csv', buffer: Buffer.from(newProductCsv)
+  });
+  await page.locator('#run').click();
+  await page.waitForFunction(() => !document.querySelector('#export').disabled);
+  assert.match(await page.locator('#reports').textContent(), /일치하는 품목 매핑이 없습니다/);
+  await page.locator('#db-panel summary').click();
+  await page.locator('#db-load').click();
+  await page.locator('#db-partner').selectOption('카페24');
+  assert.match(await page.locator('#db-item option').textContent(), /블랙-30 \[A\]/);
+  assert.equal(await page.locator('#db-code').inputValue(), 'B-30-NEW');
+  assert.equal(await page.locator('#db-units').inputValue(), '30');
+  await page.locator('#db-add').click();
+  assert.match(await page.locator('#db-status').textContent(), /등록했습니다/);
+  downloaded = page.waitForEvent('download');
+  await page.locator('#db-save').click();
+  const privateConfig = await downloaded;
+  assert.equal(privateConfig.suggestedFilename(), '발주통합_회사전용설정.json');
+  const saved = JSON.parse(await readFile(await privateConfig.path(), 'utf8'));
+  assert.equal(saved.mappings.at(-1).detail, '블랙-30 [A]');
+  assert.equal(saved.mappings.at(-1).match.code, 'B-30-NEW');
+  await page.locator('#run').click();
+  await page.waitForFunction(() => !document.querySelector('#export').disabled);
+  assert.match(await page.locator('#badge').textContent(), /가상 예제 · 검토 완료/);
+  console.log('PASS · 발주DB 거래처·품목 읽기, 검토 후 매핑 적용, 회사전용 설정 다운로드');
+
   await page.locator('#mail').setInputFiles([example('demo-vendor.xlsx'), example('demo-unknown.xlsx')]);
   await page.locator('#run').click();
   await page.waitForFunction(() => !document.querySelector('#export').disabled);

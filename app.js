@@ -1,9 +1,12 @@
 import { processOrders, safeReason, summarize, validateConfig, channels } from './engine.js';
 import { exportWorkbook, fail } from './workbook.js';
 
+import { addDbMapping, readOrderDb } from './db.js';
+
 const $ = id => document.getElementById(id);
-const inputIds = ['config', 'template', 'cafe', 'ship-date', 'mail'];
+const inputIds = ['config', 'template', 'cafe', 'ship-date', 'mail', 'db-file'];
 let mail = [], active, output, busy = false, overrides = {};
+let dbEntries = [], dbConfig, registeredConfig;
 const status = message => { $('status').textContent = message; };
 
 function append(parent, tag, text, className) {
@@ -30,6 +33,10 @@ function setBusy(value) {
   busy = value;
   for (const id of [...inputIds, 'run', 'clear']) $(id).disabled = value;
   for (const button of $('mail-list').querySelectorAll('button')) button.disabled = value;
+  $('db-load').disabled = value;
+  for (const element of $('db-form').querySelectorAll('input, select, button')) element.disabled = value;
+  $('db-save').disabled = value || !registeredConfig;
+  $('db-add').disabled = value || !$('db-source').options.length;
   for (const element of $('reports').querySelectorAll('select, button')) element.disabled = value;
 }
 
@@ -77,6 +84,121 @@ $('clear').addEventListener('click', () => {
   renderMail();
   invalidate();
   status('설정과 기준 파일, 주문 파일을 선택하세요.');
+});
+
+async function readConfig(file) {
+  if (!file) fail('주문 양식 설정 JSON을 먼저 선택하세요.');
+  if (file.size > 8 * 1024 * 1024) fail('설정은 8 MiB까지 지원합니다.');
+  let parsed;
+  try { parsed = JSON.parse(await file.text()); }
+  catch { fail('설정 파일을 JSON으로 읽을 수 없습니다.'); }
+  return validateConfig(parsed);
+}
+
+function resetDb() {
+  dbEntries = [];
+  dbConfig = undefined;
+  registeredConfig = undefined;
+  $('db-form').reset();
+  for (const id of ['db-partner', 'db-item', 'db-source']) $(id).replaceChildren();
+  $('db-form').hidden = true;
+  $('db-save').disabled = true;
+  $('db-status').textContent = '';
+}
+
+for (const id of ['config', 'template', 'db-file']) $(id).addEventListener('change', resetDb);
+$('clear').addEventListener('click', resetDb);
+
+function selectOptions(id, options) {
+  const select = $(id);
+  select.replaceChildren();
+  for (const [value, label] of options) append(select, 'option', label).value = value;
+}
+
+function showDbMode() {
+  const byCode = $('db-mode').value === 'code';
+  $('db-code-field').hidden = !byCode;
+  $('db-name-field').hidden = byCode;
+  $('db-option-field').hidden = byCode;
+}
+
+function showDbItem() {
+  const entry = dbEntries[$('db-item').value];
+  const rules = (dbConfig?.sources || []).filter(rule => rule.partner === entry.partner &&
+    (!channels.includes(entry.channel) || entry.channel === rule.channel));
+  selectOptions('db-source', rules.map(rule => [rule.id, rule.channel + ' / ' + rule.id]));
+  $('db-code').value = entry.code || '';
+  $('db-name').value = entry.name || '';
+  $('db-option').value = entry.option || '';
+  $('db-mode').value = entry.code || (!entry.name && rules.some(rule => rule.columns.code)) ? 'code' : 'name';
+  $('db-pack').value = { 박스: 'box', 벌크: 'bulk', box: 'box', bulk: 'bulk' }[entry.pack] || '';
+  $('db-units').value = entry.units || '';
+  showDbMode();
+  $('db-add').disabled = !rules.length;
+  $('db-status').textContent = rules.length ? '발주DB ' + entry.row + '행 · 원본 식별자와 입수를 확인하세요.' :
+    '이 거래처와 연결된 주문 양식이 없습니다. 주문 양식 설정에 추가한 뒤 불러오세요.';
+}
+
+function showDbPartner() {
+  selectOptions('db-item', dbEntries.flatMap((entry, index) => entry.partner === $('db-partner').value ?
+    [[index, [entry.product, entry.detail, entry.pack, entry.units].filter(Boolean).join(' / ') + ' · ' + entry.row + '행']] : []));
+  showDbItem();
+}
+
+$('db-partner').addEventListener('change', showDbPartner);
+$('db-item').addEventListener('change', showDbItem);
+$('db-mode').addEventListener('change', showDbMode);
+$('db-load').addEventListener('click', async () => {
+  if (busy) return;
+  const file = $('db-file').files[0] || $('template').files[0];
+  setBusy(true);
+  $('db-form').hidden = true;
+  $('db-status').textContent = '발주DB를 읽고 있습니다.';
+  try {
+    if (!file || file.size > 32 * 1024 * 1024) fail('32 MiB 이하의 발주통합 XLSX를 선택하세요.');
+    const configFile = $('config').files[0];
+    dbConfig = registeredConfig || (configFile ? await readConfig(configFile) : undefined);
+    const { entries, skipped } = await readOrderDb(await file.arrayBuffer());
+    if (!entries.length) fail('거래처·제품명·상세상품이 모두 있는 후보가 없습니다.');
+    dbEntries = entries;
+    const partners = [...new Set(entries.map(entry => entry.partner))].sort((a, b) => a.localeCompare(b, 'ko'));
+    selectOptions('db-partner', partners.map(partner => [partner, partner]));
+    showDbPartner();
+    $('db-status').textContent = `거래처 ${partners.length}곳 · 품목 후보 ${entries.length}개` +
+      (skipped ? ` · 필수 값 누락 ${skipped}행 제외` : '') +
+      (dbConfig ? '. 적용할 주문 양식을 확인하세요.' : '. 등록하려면 주문 양식 설정을 선택하고 다시 불러오세요.');
+    $('db-form').hidden = false;
+  } catch (error) {
+    $('db-status').textContent = safeReason(error, '발주DB를 읽을 수 없습니다.');
+  } finally {
+    setBusy(false);
+  }
+});
+
+$('db-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy || !dbConfig || !$('db-source').value) return;
+  try {
+    const fields = ['source', 'mode', 'code', 'name', 'option', 'pack', 'units'];
+    const values = Object.fromEntries(fields.map(field => [field, $('db-' + field).value]));
+    const next = addDbMapping(dbConfig, dbEntries[$('db-item').value], values);
+    if (next === dbConfig) {
+      $('db-status').textContent = '이미 등록된 품목입니다.';
+      return;
+    }
+    registeredConfig = dbConfig = next;
+    $('db-save').disabled = false;
+    invalidate();
+    $('db-status').textContent = '등록했습니다. 다음 주문 검토부터 이 매핑을 적용합니다.';
+  } catch (error) {
+    $('db-status').textContent = safeReason(error, '품목을 등록할 수 없습니다.');
+  }
+});
+
+$('db-save').addEventListener('click', () => {
+  if (!busy && registeredConfig) {
+    download(JSON.stringify(registeredConfig, null, 2), 'application/json', '발주통합_회사전용설정.json');
+  }
 });
 
 function asInput(file, kind) {
@@ -165,11 +287,8 @@ async function review() {
   setBusy(true);
   status('주문 파일과 기준 파일을 확인하고 있습니다.');
   try {
-    if (configFile.size > 8 * 1024 * 1024 || templateFile.size > 32 * 1024 * 1024) fail('설정은 8 MiB, 기준 파일은 32 MiB까지 지원합니다.');
-    let parsed;
-    try { parsed = JSON.parse(await configFile.text()); }
-    catch { fail('설정 파일을 JSON으로 읽을 수 없습니다.'); }
-    const config = validateConfig(parsed);
+    if (templateFile.size > 32 * 1024 * 1024) fail('기준 파일은 32 MiB까지 지원합니다.');
+    const config = registeredConfig || await readConfig(configFile);
     const files = [...(cafe ? [asInput(cafe, 'csv')] : []), ...mail.map(file => asInput(file, 'xlsx'))];
     const result = await processOrders(config, files, { overrides, shipDate: $('ship-date').value });
     render(result, files, config);
@@ -207,12 +326,15 @@ $('run').addEventListener('click', review);
 
 $('export').addEventListener('click', () => {
   if (!active || !output || busy) return;
-  const url = URL.createObjectURL(new Blob([output], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  }));
+  download(output, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    (active.demo ? '가상_' : '') + '발주통합' + (active.holds ? '_검토용' : '') + '.xlsx');
+});
+
+function download(content, type, filename) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = (active.demo ? '가상_' : '') + '발주통합' + (active.holds ? '_검토용' : '') + '.xlsx';
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}

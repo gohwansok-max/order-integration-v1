@@ -40,7 +40,13 @@ for name in channels:
         "header": 2, "start": 3, "end": 18, "headers": labels,
         "columns": {key: get_column_letter(index) for index, key in enumerate(labels, 1)},
     }
-book.create_sheet("발주DB").append(["합성 데이터", "블랙 30개입", "블랙-30 [A]"])
+db = book.create_sheet("발주DB")
+db.append(["가상 발주 이력"])
+db.append(["거래처", "제품명", "상세상품", "원본 품목코드", "포장 형태", "입수", "채널"])
+for _ in range(2):
+    db.append(["카페24", "블랙 30개입", "블랙-30 [A]", "B-30-NEW", "박스", 30, "온라인"])
+db.append(["가상위탁사", "벌크-블랙", "벌크-50블랙 [V]", None, "벌크", 50, "위탁사"])
+db.append(["가상위탁사", "확인 필요"])
 master = book.create_sheet("상품마스터")
 master.append(["합성 데이터", "박스", 30])
 master["C2"] = "=C1*2"
