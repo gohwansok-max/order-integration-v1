@@ -192,7 +192,9 @@ export function buildPlan(learn, files, opt) {
   }
   out.stats = summarize(out, learn);
   out.invoice = invoiceGroups(out, opt);
-  out.review = out.holds.length > 0;
+  // 읽지 못해 빠진 파일(분류 불가·읽기 실패·거래처 미확정)이 있으면 정상본으로 내보낼 수 없다.
+  out.unread = out.fileStats.filter(x => ['unclassified', 'held-file'].includes(x.status)).map(x => ({ name: x.name, status: x.status, note: x.note }));
+  out.review = out.holds.length > 0 || out.unread.length > 0;
   return out;
 }
 
@@ -222,8 +224,9 @@ export function invoiceGroups(out, opt = {}) {
     for (const r of out.rows[ch]) {
       if (r.택배사 !== '롯데택배') { skipped.courier++; continue; }
       const person = squash(`${r.수취인명}|${r['수취인 연락처']}|${r.주소}`);
-      const key = opt.mergeSamePerson ? person : `${person}|${r.주문고유번호 || ''}`;
-      if (!groups.has(key)) groups.set(key, { person, orderNos: new Set(), rows: [] });
+      // 채널이 다르면 같은 수취 정보여도 항상 별도 송장
+      const key = opt.mergeSamePerson ? `${ch}|${person}` : `${ch}|${person}|${r.주문고유번호 || ''}`;
+      if (!groups.has(key)) groups.set(key, { person: `${ch}|${person}`, orderNos: new Set(), rows: [] });
       const g = groups.get(key); g.rows.push(r); if (r.주문고유번호) g.orderNos.add(r.주문고유번호);
     }
   }

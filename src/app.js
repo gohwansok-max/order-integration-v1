@@ -40,7 +40,7 @@ const state = {
   weekOverride: null,
   sender: { name: SETTINGS.senderName, phone: '', zip: '', addr: '' },
   invoiceChannels: [...CHANNELS], mergeSamePerson: false,
-  exported: null, invoiceDone: false,
+  exported: null, invoiceDone: false, allowPartial: false,
 };
 
 const logEl = $('#log');
@@ -134,7 +134,7 @@ function rebuild() {
       outDate: state.outDate, week: state.weekOverride, decisions: state.decisions,
       invoiceChannels: state.invoiceChannels, mergeSamePerson: state.mergeSamePerson,
     });
-    state.exported = null; state.invoiceDone = false;
+    state.exported = null; state.invoiceDone = false; state.allowPartial = false;
   } catch (e) { state.plan = null; log(`변환 오류: ${e.message}`, true); }
 }
 
@@ -277,11 +277,17 @@ function paneExport(pane) {
     h('div', { class: 'row' }, h('label', { class: 'f' }, '발주일', dateInput), h('label', { class: 'f' }, `주차(${P.week.month})`, weekInput),
       h('span', { class: 'muted' }, `주차 근거: ${P.week.source || '직접 지정'} — 틀리면 직접 고치세요`)),
     h('div', { class: 'grid2' }, ...CHANNELS.map(ch => h('div', { class: 'stat' }, h('b', {}, fmt(P.rows[ch].length)), `${ch} 입력 행 (기존 ${L.tabs[ch].existing}행 교체)`))));
-  if (P.review) card.append(h('div', { class: 'note warn' }, `보류 ${P.holds.length}건이 남아 있어 파일명에 '검토용'이 붙습니다.`));
-  const btn = h('button', { onclick: async () => {
+  if (P.unread.length) {
+    card.append(h('div', { class: 'note bad' }, h('b', {}, `읽지 못해 결과에서 빠진 파일 ${P.unread.length}개 — 정상본으로는 받을 수 없습니다.`),
+      h('ul', {}, P.unread.map(u => h('li', {}, `${u.name}: ${u.note}`)))));
+    card.append(h('label', {}, h('input', { type: 'checkbox', checked: state.allowPartial, onchange: e => { state.allowPartial = e.target.checked; render(); } }),
+      ' 위 파일이 빠진 것을 확인했고, 검토용으로만 받겠습니다'));
+  }
+  if (P.review) card.append(h('div', { class: 'note warn' }, `${P.holds.length ? `보류 ${P.holds.length}건` : ''}${P.holds.length && P.unread.length ? ', ' : ''}${P.unread.length ? `빠진 파일 ${P.unread.length}개` : ''}가 있어 파일명에 '검토용'이 붙습니다.`));
+  const btn = h('button', { disabled: P.unread.length > 0 && !state.allowPartial, onclick: async () => {
     btn.disabled = true; log('발주통합 파일 작성 중…');
     try {
-      const name = `발주통합_${ymd6()}${P.review ? '_검토용' : ''}.xlsx`;
+      const name = `발주통합_${ymd6()}${P.review ? '_검토용' : ''}${P.unread.length ? '_파일누락' : ''}.xlsx`;
       const res = await exportWorkbook(L, P);
       state.exported = res; download(res.bytes, name);
       log(`저장: ${name} (변경 없는 파트 ${res.report.check.identicalParts}/${res.report.check.totalParts - 1} 동일${res.report.check.problems.length ? ', 점검 문제 ' + res.report.check.problems.length : ''})`, !!res.report.check.problems.length);
@@ -314,7 +320,7 @@ function paneInvoice(pane) {
     h('div', { class: 'grid2' }, h('div', { class: 'stat' }, h('b', {}, fmt(inv.count)), '송장 건수'), h('div', { class: 'stat' }, h('b', {}, fmt(inv.candidates)), '합포장 후보(수령인 동일)'),
       h('div', { class: 'stat' }, h('b', {}, fmt(inv.skippedCourier)), '롯데택배 아님(제외)')));
   if (!state.sender.phone) card.append(h('div', { class: 'note warn' }, '송하인 전화번호가 비어 있습니다. 입력하거나 송장 샘플을 투입하세요.'));
-  if (P.review) card.append(h('div', { class: 'note warn' }, '보류 건은 송장에서 제외됩니다(보류 처리 후 다시 만들 수 있습니다).'));
+  if (P.review) card.append(h('div', { class: 'note bad' }, '검토용 상태입니다(보류·빠진 파일 있음). 이 송장 파일은 실제 출고에 쓰지 마세요.'));
   card.append(h('div', { class: 'row' }, h('button', { disabled: !inv.count, onclick: async () => {
     const bytes = await makeInvoiceXlsx(inv.invoices, state.sender);
     download(bytes, `송장_B-type_${ymd6()}.xlsx`); state.invoiceDone = true; log(`송장 파일 저장: ${inv.count}건`); render();

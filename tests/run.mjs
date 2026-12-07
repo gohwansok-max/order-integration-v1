@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { learnWorkbook, weekFor, CHANNELS } from '../src/learn.js';
 import { readInput } from '../src/parse.js';
-import { buildPlan } from '../src/build.js';
+import { buildPlan, invoiceGroups } from '../src/build.js';
 import { exportWorkbook } from '../src/export.js';
 import { makeInvoiceXlsx, makeHoldXlsx, B_TYPE_HEADERS } from '../src/invoice.js';
 import { openXlsx, readGrid } from '../src/xlsx.js';
@@ -175,6 +175,18 @@ await t('입력 용량 초과분은 보류(하단 영역 보호)', () => {
 });
 
 console.log('송장');
+await t('분류 불가·거래처 미확정 파일이 있으면 빠진 파일 목록과 검토용 표시', () => {
+  ok(plan.unread.some(u => u.name === '가상_알수없는양식.xlsx') && plan.unread.some(u => u.name === '가상_발송장_거래처불명.xlsx'), JSON.stringify(plan.unread));
+  const clean = buildPlan(learn, [parsed['가상_카페24.csv']].map(f => ({ ...f, rows: f.rows.filter(r => r.name === '유자차') })), { outDate: OUT_DATE });
+  eq([clean.unread.length, clean.holds.length, clean.review], [0, 0, false]);
+});
+await t('합포장을 켜도 다른 채널은 별도 송장(같은 수취 정보)', () => {
+  const mk = (ch, tag) => ({ 채널: ch, 상세상품: `${tag}블랙`, 수량: 1, 수취인명: '가상', '수취인 연락처': '010-0', 주소: '가상주소', 우편번호: '12345', 택배사: '롯데택배', 주문고유번호: ch, 배송메세지: '' });
+  const fake = { rows: { 온라인: [mk('온라인', '')], 위탁사: [mk('위탁사', '[A]')], 공구: [] } };
+  eq(invoiceGroups(fake, { mergeSamePerson: true }).count, 2);
+  const same = { rows: { 온라인: [mk('온라인', ''), mk('온라인', '')], 위탁사: [], 공구: [] } };
+  eq(invoiceGroups(same, { mergeSamePerson: true }).count, 1);
+});
 await t('송장 그룹·상품명(태그는 첫 품목만)', () => {
   const inv = plan.invoice; ok(inv.count > 0, '건수'); ok(inv.invoices.some(v => /^\[A\]블랙2$/.test(v.product)), inv.invoices.map(v => v.product).join(' / '));
 });
