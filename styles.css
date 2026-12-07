@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light;
+  font-family: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+  color: #172536;
+  background: #eef3f8;
+  --muted: #4e6074;
+  --border: #d6e0ea;
+  --primary: #135f71;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.wrap { width: min(100% - 2rem, 65rem); margin-inline: auto; }
+.top { background: #132837; color: #fff; }
+.bar { display: flex; align-items: center; justify-content: space-between; min-height: 4.25rem; gap: .5rem; }
+.company { display: flex; align-items: center; gap: .7rem; font-weight: 700; }
+.mark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .5rem; background: #90e5d4; color: #153b41; }
+.local { color: #c5e9e6; font-size: .82rem; }
+main { padding-block: 2.2rem 3rem; }
+.intro { margin-bottom: 1.5rem; }
+h1 { margin: 0; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.06em; }
+h1 small { color: var(--primary); font-size: .55em; letter-spacing: 0; }
+p { line-height: 1.6; color: var(--muted); }
+.intro p { margin: .55rem 0 0; }
+.panel { padding: clamp(1rem, 3vw, 1.75rem); border: 1px solid var(--border); background: white; border-radius: .85rem; margin-bottom: 1rem; }
+h2 { margin: 0 0 1rem; font-size: 1.24rem; }
+h3 { margin: 1.45rem 0 .6rem; font-size: 1rem; }
+.grid, .channels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.field, .channel { padding: .9rem; border: 1px solid var(--border); border-radius: .55rem; }
+.field, .drop label { font-weight: 700; }
+.field span, .drop label span { color: var(--muted); font-size: .75rem; margin-left: .35rem; font-weight: 500; }
+input, button, select { font: inherit; }
+input[type=file] { display: block; margin-top: .7rem; width: 100%; color: var(--muted); font-size: .87rem; }
+input::file-selector-button { font: inherit; background: #eaf1f6; color: #193d50; border: 1px solid var(--border); border-radius: .3rem; padding: .45rem .65rem; margin-right: .55rem; cursor: pointer; }
+.date input { display: block; margin-top: .5rem; border: 1px solid var(--border); border-radius: .3rem; padding: .35rem; }
+.date small { display: block; font-size: .76rem; color: var(--muted); font-weight: 400; margin-top: .3rem; }
+.drop { background: #f5fafb; border: 1px dashed #7296a4; border-radius: .55rem; padding: 1rem; margin-top: .8rem; }
+.drop.active { background: #d9f3ef; outline: 2px solid var(--primary); }
+.drop p, .status { margin: .35rem 0 0; font-size: .88rem; }
+.status { min-height: 1.4rem; margin-top: .7rem; }
+.mail-list { margin: .65rem 0 0; padding-left: 1.3rem; font-size: .85rem; overflow-wrap: anywhere; }
+.mail-list:empty { display: none; }
+.mail-list button { padding: .15rem .45rem; margin: .12rem .5rem; font-size: .78rem; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+button { cursor: pointer; border: 1px solid transparent; border-radius: .45rem; padding: .6rem .85rem; background: var(--primary); color: #fff; font-weight: 700; }
+button:disabled { opacity: .55; cursor: default; }
+button.secondary { background: white; color: var(--primary); border-color: var(--border); }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid #187b99; outline-offset: 3px; }
+.review-head { display: flex; justify-content: space-between; align-items: start; gap: .5rem; }
+.badge { background: #e0f2ec; color: #1e5345; border-radius: .35rem; padding: .25rem .5rem; font-size: .8rem; }
+.badge.hold { background: #fff0d7; color: #774300; }
+.channels { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.channel { background: #f7fafc; overflow-wrap: anywhere; }
+.channel p { font-size: .86rem; margin: .35rem 0 0; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+th, td { text-align: left; border-bottom: 1px solid var(--border); padding: .55rem; min-width: 3.25rem; overflow-wrap: anywhere; }
+th { background: #f5f8fb; }
+details.file-report { margin-top: .8rem; border-bottom: 1px solid var(--border); padding-bottom: .6rem; }
+summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.file-report p, .file-report ul, .file-report label, #export-note { font-size: .85rem; }
+.file-report select { display: block; max-width: 100%; margin: .4rem 0; }
+.samples { padding: 1rem .25rem; }
+.links { display: flex; flex-wrap: wrap; gap: .6rem 1rem; }
+a { color: #135f71; text-underline-offset: .18em; }
+@media (max-width: 38rem) { .grid, .channels { grid-template-columns: 1fr; } }

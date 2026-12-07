@@ -1,0 +1,230 @@
+{
+  "version": 1,
+  "mode": "demo",
+  "template": {
+    "sha256": "a12f5b8fd9be8ca1f93a1e66b958b3055e4ba8dc5c7e8b199c7b2d115911a5a9",
+    "sheets": {
+      "온라인": {
+        "header": 2,
+        "start": 3,
+        "end": 18,
+        "headers": {
+          "partner": "거래처",
+          "orderId": "주문번호",
+          "recipient": "수령인",
+          "phone": "전화번호",
+          "postalCode": "우편번호",
+          "address": "주소",
+          "address2": "상세주소",
+          "note": "배송메모",
+          "product": "제품명",
+          "detail": "상세상품",
+          "quantity": "수량",
+          "pieces": "수량(알)",
+          "shipDate": "출고일"
+        },
+        "columns": {
+          "partner": "A",
+          "orderId": "B",
+          "recipient": "C",
+          "phone": "D",
+          "postalCode": "E",
+          "address": "F",
+          "address2": "G",
+          "note": "H",
+          "product": "I",
+          "detail": "J",
+          "quantity": "K",
+          "pieces": "L",
+          "shipDate": "M"
+        }
+      },
+      "위탁사": {
+        "header": 2,
+        "start": 3,
+        "end": 18,
+        "headers": {
+          "partner": "거래처",
+          "orderId": "주문번호",
+          "recipient": "수령인",
+          "phone": "전화번호",
+          "postalCode": "우편번호",
+          "address": "주소",
+          "address2": "상세주소",
+          "note": "배송메모",
+          "product": "제품명",
+          "detail": "상세상품",
+          "quantity": "수량",
+          "pieces": "수량(알)",
+          "shipDate": "출고일"
+        },
+        "columns": {
+          "partner": "A",
+          "orderId": "B",
+          "recipient": "C",
+          "phone": "D",
+          "postalCode": "E",
+          "address": "F",
+          "address2": "G",
+          "note": "H",
+          "product": "I",
+          "detail": "J",
+          "quantity": "K",
+          "pieces": "L",
+          "shipDate": "M"
+        }
+      },
+      "공구": {
+        "header": 2,
+        "start": 3,
+        "end": 18,
+        "headers": {
+          "partner": "거래처",
+          "orderId": "주문번호",
+          "recipient": "수령인",
+          "phone": "전화번호",
+          "postalCode": "우편번호",
+          "address": "주소",
+          "address2": "상세주소",
+          "note": "배송메모",
+          "product": "제품명",
+          "detail": "상세상품",
+          "quantity": "수량",
+          "pieces": "수량(알)",
+          "shipDate": "출고일"
+        },
+        "columns": {
+          "partner": "A",
+          "orderId": "B",
+          "recipient": "C",
+          "phone": "D",
+          "postalCode": "E",
+          "address": "F",
+          "address2": "G",
+          "note": "H",
+          "product": "I",
+          "detail": "J",
+          "quantity": "K",
+          "pieces": "L",
+          "shipDate": "M"
+        }
+      }
+    }
+  },
+  "sources": [
+    {
+      "id": "cafe",
+      "kind": "csv",
+      "channel": "온라인",
+      "partner": "카페24",
+      "header": 1,
+      "encoding": "utf-8",
+      "delimiter": ",",
+      "columns": {
+        "orderId": "주문번호",
+        "recipient": "받는사람",
+        "phone": "연락처",
+        "postalCode": "우편번호",
+        "address": "배송지",
+        "note": "요청사항",
+        "code": "품목코드",
+        "name": "상품명",
+        "option": "옵션",
+        "pack": "포장",
+        "units": "입수",
+        "quantity": "수량"
+      }
+    },
+    {
+      "id": "vendor-demo",
+      "kind": "xlsx",
+      "channel": "위탁사",
+      "partner": "가상위탁사",
+      "sheet": "납품 요청",
+      "header": 4,
+      "filenameTokens": [
+        "demo-vendor"
+      ],
+      "columns": {
+        "name": "발주상품",
+        "option": "구분",
+        "units": "개입",
+        "quantity": "박스/봉 수",
+        "recipient": "수취인",
+        "postalCode": "우편",
+        "phone": "연락처",
+        "address": "주소",
+        "address2": "상세",
+        "orderId": "접수코드",
+        "pack": "포장형태"
+      }
+    },
+    {
+      "id": "group-demo",
+      "kind": "xlsx",
+      "channel": "공구",
+      "partner": "주피앤디인터내셔널",
+      "sheet": "공구 주문",
+      "header": 2,
+      "filenameTokens": [
+        "demo-group",
+        "주피앤디"
+      ],
+      "columns": {
+        "orderId": "공구접수",
+        "code": "상품코드",
+        "quantity": "발주수",
+        "recipient": "받는 분",
+        "address": "수령주소",
+        "phone": "수령전화",
+        "postalCode": "수령우편"
+      }
+    }
+  ],
+  "mappings": [
+    {
+      "source": "cafe",
+      "match": {
+        "code": "B-30",
+        "name": "블랙",
+        "option": "30개입"
+      },
+      "pack": "box",
+      "units": 30,
+      "product": "블랙 30개입",
+      "detail": "블랙-30 [A]"
+    },
+    {
+      "source": "vendor-demo",
+      "match": {
+        "name": "블랙 벌크",
+        "option": "기본"
+      },
+      "pack": "bulk",
+      "units": 50,
+      "product": "벌크-블랙",
+      "detail": "벌크-50블랙 [V]"
+    },
+    {
+      "source": "vendor-demo",
+      "match": {
+        "name": "블랙 벌크",
+        "option": "기본"
+      },
+      "pack": "bulk",
+      "units": 100,
+      "product": "벌크-블랙",
+      "detail": "벌크-100블랙 [V]"
+    },
+    {
+      "source": "group-demo",
+      "match": {
+        "code": "G-30"
+      },
+      "pack": "box",
+      "units": 30,
+      "product": "블랙 30개입",
+      "detail": "블랙-30 [G]"
+    }
+  ]
+}
