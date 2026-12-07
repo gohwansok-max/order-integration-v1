@@ -23,10 +23,18 @@
       <h2 id="inputs-title">주문 파일 준비</h2>
       <div class="grid">
         <label class="field" for="config">주문 양식 설정 <span>JSON</span><input type="file" id="config" accept=".json"></label>
-        <label class="field" for="template">발주통합 기준 파일 <span>XLSX</span><input type="file" id="template" accept=".xlsx"></label>
+        <label class="field" for="template">사용 중인 발주통합 양식 <span>XLSX</span><input type="file" id="template" accept=".xlsx"></label>
         <label class="field" for="cafe">카페24 주문 <span>CSV</span><input type="file" id="cafe" accept=".csv"></label>
         <div class="field date"><label for="ship-date">출고일 <span>선택</span></label><input type="date" id="ship-date"><small>설정에 출고일 열이 있는 시트에 적용합니다.</small></div>
       </div>
+      <details id="template-panel" class="drop">
+        <summary>선택한 발주통합 양식 등록</summary>
+        <p>주문 양식 설정에 지정된 헤더와 입력 영역을 확인합니다. 새 결과 파일의 온라인·위탁사·공구 입력 영역은 이번 주문으로 교체됩니다.</p>
+        <p id="template-range"></p>
+        <label><input id="template-confirm" type="checkbox"> 세 시트의 입력 영역을 확인했습니다.</label>
+        <div class="actions"><button id="template-register" class="secondary" type="button">선택한 양식 등록</button><button id="template-save" class="secondary" type="button" disabled>등록 설정 내려받기</button></div>
+        <p id="template-status" role="status"></p>
+      </details>
       <details id="db-panel" class="drop">
         <summary>발주DB에서 거래처·품목 등록</summary>
         <p>기준 파일의 발주DB를 불러옵니다. 기존 주문이 있는 원본은 아래에서 따로 선택할 수 있습니다.</p>

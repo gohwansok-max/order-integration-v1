@@ -13,7 +13,8 @@ const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test
 
 export function validateConfig(config) {
   if (!record(config) || config.version !== 1 || !['demo', 'company'].includes(config.mode) ||
-      !record(config.template) || !/^[a-f0-9]{64}$/.test(config.template.sha256) ||
+      !record(config.template) ||
+      (config.template.replaceOrders !== undefined && typeof config.template.replaceOrders !== 'boolean') || !/^[a-f0-9]{64}$/.test(config.template.sha256) ||
       !exactKeys(config.template.sheets, channels)) fail('설정 버전 또는 기준 XLSX 정보가 올바르지 않습니다.');
   for (const channel of channels) {
     const area = config.template.sheets[channel];

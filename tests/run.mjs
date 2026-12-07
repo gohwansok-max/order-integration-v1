@@ -52,6 +52,14 @@ try {
   const example = name => resolve(root, 'examples', name);
   await page.locator('#config').setInputFiles(example('demo-config.json'));
   await page.locator('#template').setInputFiles(example('demo-template.xlsx'));
+  await page.locator('#template-panel summary').click();
+  await page.locator('#template-register').click();
+  await page.waitForFunction(() => document.querySelector('#template-range').textContent.length > 0);
+  assert.match(await page.locator('#template-range').textContent(), /온라인 3~18행/);
+  await page.locator('#template-confirm').check();
+  await page.locator('#template-register').click();
+  await page.waitForFunction(() => !document.querySelector('#template-save').disabled);
+  assert.match(await page.locator('#template-status').textContent(), /양식을 등록했습니다/);
   await page.locator('#cafe').setInputFiles(example('demo-cafe24.csv'));
   const dropFiles = await Promise.all(['demo-vendor.xlsx', 'demo-group.xlsx'].map(async name =>
     ({ name, bytes: [...await readFile(example(name))] })));

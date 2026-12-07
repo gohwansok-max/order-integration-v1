@@ -132,6 +132,12 @@ function writeCell(doc, cell, value) {
 }
 
 export async function exportWorkbook(bytes, template, orders) {
+  const { book, patches } = await inspectTemplate(bytes, template, orders);
+  for (const [path, xml] of patches) book.zip.file(path, xml);
+  return book.zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+export async function inspectTemplate(bytes, template, orders = []) {
   if (await sha256(bytes) !== template.sha256) fail('설정에 승인된 기준 XLSX와 일치하지 않습니다.');
   const book = await openWorkbook(bytes);
   if (!book.sheets.has('발주DB') || !book.sheets.has('상품마스터')) fail('발주DB 또는 상품마스터 시트가 없습니다.');
@@ -163,21 +169,34 @@ export async function exportWorkbook(bytes, template, orders) {
         fail('승인된 입력 영역 밖의 주문번호 열에 기존 값이 있습니다.');
       }
     }
+    let changed = false;
     for (let row = area.start; row <= area.end; row++) {
       for (const [field, col] of columns) {
         const cell = sheet.rows.get(row)?.get(col);
-        const children = cell && Array.from(cell.children);
-        const empty = cell && children.every(child => child.namespaceURI === NS &&
-          child.localName === 'v' && child.textContent === '') &&
-          ['', 'n', 'inlineStr'].includes(cell.getAttribute('t') || '') &&
-          !cell.hasAttribute('cm') && !cell.hasAttribute('vm');
-        if (!empty) fail('입력 영역에 기존 주문, 수식, 또는 미리 준비되지 않은 셀이 있습니다.');
         const order = rows[row - area.start];
-        if (order && order[field] !== '') writeCell(sheet.doc, cell, order[field]);
+        if (!cell && template.replaceOrders && (!order || order[field] === '')) continue;
+        const children = cell ? Array.from(cell.children) : [];
+        const type = cell?.getAttribute('t') || 'n';
+        const plain = cell && !cell.hasAttribute('cm') && !cell.hasAttribute('vm') &&
+          ['n', 'inlineStr', 's', 'str', 'b', 'd'].includes(type) &&
+          children.length <= 1 && children.every(child =>
+            child.namespaceURI === NS && child.localName === (type === 'inlineStr' ? 'is' : 'v'));
+        const empty = plain && ['n', 'inlineStr'].includes(type) &&
+          children.every(child => child.localName === 'v' && child.textContent === '');
+        if (!(template.replaceOrders ? plain : empty)) {
+          fail('입력 영역에 기존 주문, 수식, 또는 미리 준비되지 않은 셀이 있습니다.');
+        }
+        if (order && order[field] !== '') {
+          writeCell(sheet.doc, cell, order[field]);
+          changed = true;
+        } else if (!empty) {
+          cell.replaceChildren();
+          cell.removeAttribute('t');
+          changed = true;
+        }
       }
     }
-    if (rows.length) patches.push([sheet.path, new XMLSerializer().serializeToString(sheet.doc)]);
+    if (changed) patches.push([sheet.path, new XMLSerializer().serializeToString(sheet.doc)]);
   }
-  for (const [path, xml] of patches) book.zip.file(path, xml);
-  return book.zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  return { book, patches };
 }

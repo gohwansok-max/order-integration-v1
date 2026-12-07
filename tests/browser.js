@@ -112,6 +112,17 @@ async function run() {
   await rejects(() => exportWorkbook(changed, config.template, ok.orders), '승인된 기준');
   const wrong = { ...config.template, sha256: await sha256(changed) };
   await rejects(() => exportWorkbook(changed, wrong, ok.orders), '기존 주문');
+  const filled = await editableZip(changed, xml => xml.replace(/<c r="B9"([^>]*)><\/c>/,
+    '<c r="B9" s="2" t="inlineStr"><is><t>가상 남은 주문</t></is></c>'));
+  const replacement = await exportWorkbook(filled, { ...wrong, sha256: await sha256(filled), replaceOrders: true }, ok.orders);
+  const replacedBook = await openWorkbook(replacement);
+  const online = await replacedBook.readSheet('온라인');
+  assert((await replacedBook.value(online.rows.get(3).get(2))).text === '000101', '기존 주문 교체');
+  assert((await replacedBook.value(online.rows.get(9).get(2))).type === 'blank', '남은 기존 주문 제거');
+  const formula = await editableZip(template, xml => xml.replace(/<c r="B3"([^>]*)><\/c>/,
+    '<c r="B3" s="2"><f>1+1</f><v>2</v></c>'));
+  await rejects(() => sha256(formula).then(hash =>
+    exportWorkbook(formula, { ...wrong, sha256: hash, replaceOrders: true }, ok.orders)), '수식');
   const small = structuredClone(config.template);
   small.sheets['온라인'].end = 3;
   await rejects(() => exportWorkbook(template, small, ok.orders), '입력 행이 부족');

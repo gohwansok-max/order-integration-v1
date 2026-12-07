@@ -1,5 +1,5 @@
 import { processOrders, safeReason, summarize, validateConfig, channels } from './engine.js';
-import { exportWorkbook, fail } from './workbook.js';
+import { exportWorkbook, fail, inspectTemplate, sha256 } from './workbook.js';
 
 import { addDbMapping, readOrderDb } from './db.js';
 
@@ -33,6 +33,9 @@ function setBusy(value) {
   busy = value;
   for (const id of [...inputIds, 'run', 'clear']) $(id).disabled = value;
   for (const button of $('mail-list').querySelectorAll('button')) button.disabled = value;
+  $('template-register').disabled = value;
+  $('template-confirm').disabled = value;
+  $('template-save').disabled = value || !registeredConfig;
   $('db-load').disabled = value;
   for (const element of $('db-form').querySelectorAll('input, select, button')) element.disabled = value;
   $('db-save').disabled = value || !registeredConfig;
@@ -103,11 +106,54 @@ function resetDb() {
   for (const id of ['db-partner', 'db-item', 'db-source']) $(id).replaceChildren();
   $('db-form').hidden = true;
   $('db-save').disabled = true;
+  $('template-save').disabled = true;
   $('db-status').textContent = '';
 }
 
-for (const id of ['config', 'template', 'db-file']) $(id).addEventListener('change', resetDb);
+for (const id of ['config', 'template']) $(id).addEventListener('change', resetDb);
+$('db-file').addEventListener('change', () => {
+  $('db-form').hidden = true;
+  $('db-status').textContent = '선택한 발주DB를 불러오세요.';
+});
 $('clear').addEventListener('click', resetDb);
+
+function resetTemplatePreview() {
+  $('template-confirm').checked = false;
+  $('template-range').textContent = '';
+  $('template-status').textContent = '';
+}
+for (const id of ['template', 'config', 'clear']) {
+  $(id).addEventListener(id === 'clear' ? 'click' : 'change', resetTemplatePreview);
+}
+
+$('template-register').addEventListener('click', async () => {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const file = $('template').files[0];
+    if (!file || file.size > 32 * 1024 * 1024) fail('32 MiB 이하의 발주통합 XLSX를 선택하세요.');
+    const config = registeredConfig || await readConfig($('config').files[0]);
+    const hadRange = Boolean($('template-range').textContent);
+    $('template-range').textContent = Object.entries(config.template.sheets).map(([name, area]) =>
+      `${name} ${area.start}~${area.end}행 (${Object.values(area.columns).join(', ')}열)`).join(' · ');
+    if (!hadRange || !$('template-confirm').checked) {
+      $('template-confirm').checked = false;
+      fail('표시된 입력 행과 열을 확인한 뒤 다시 등록하세요.');
+    }
+    const bytes = await file.arrayBuffer();
+    const template = { ...config.template, sha256: await sha256(bytes), replaceOrders: true };
+    await inspectTemplate(bytes, template);
+    registeredConfig = dbConfig = { ...config, template };
+    invalidate();
+    $('template-status').textContent = '사용 중인 양식을 등록했습니다. 결과는 별도 XLSX로 내려받습니다.';
+  } catch (error) {
+    $('template-status').textContent = safeReason(error, '발주통합 양식을 등록할 수 없습니다.');
+  } finally {
+    setBusy(false);
+  }
+});
+
+$('template-save').addEventListener('click', () => $('db-save').click());
 
 function selectOptions(id, options) {
   const select = $(id);
@@ -188,6 +234,7 @@ $('db-form').addEventListener('submit', event => {
     }
     registeredConfig = dbConfig = next;
     $('db-save').disabled = false;
+    $('template-save').disabled = false;
     invalidate();
     $('db-status').textContent = '등록했습니다. 다음 주문 검토부터 이 매핑을 적용합니다.';
   } catch (error) {
