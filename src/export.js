@@ -1,5 +1,6 @@
 // 기준 발주통합 XLSX를 복사해 온라인·위탁사·공구 3개 탭의 입력 영역만 교체한다.
 // 다른 시트·스타일·정의된 이름 등은 압축 바이트 그대로 복사하고, 변경 파트는 최소한만 수정한다.
+import { applyExtension } from './extend.js';
 import { readZip, makeEntry, writeZip, entryText } from './zip.js';
 import { splitSheet, rowCells } from './xlsx.js';
 import { esc, xmlSafe, colLetter, AppError, attrs } from './util.js';
@@ -46,15 +47,23 @@ export async function exportWorkbook(learn, plan, opt = {}) {
   const changed = new Map();             // path → 새 XML 문자열
   const report = { tabs: {}, calcChainRemoved: false, review: plan.review };
   const filterUpdates = new Map();
+  let wbText = null;
 
   for (const ch of CHANNELS) {
     const tab = learn.tabs[ch];
     const list = plan.rows[ch];
-    const xml = await book.text(tab.path);
+    let xml = await book.text(tab.path);
+    let extended = 0;
+    if (list.length > tab.capacity) {
+      if (!tab.extend?.ok) throw new AppError(`'${ch}' 탭 입력 용량(${tab.capacity}행)을 넘었고 행 확장이 불가능합니다: ${(tab.extend?.blockers || []).join(' / ')}`);
+      extended = list.length - tab.capacity;
+      const r = await applyExtension({ ...book, text: async p => changed.get(p) ?? (p === 'xl/workbook.xml' && wbText != null ? wbText : await book.text(p)) }, tab, tab.below, extended, wbText ?? await book.text('xl/workbook.xml'), tab.dataStart + list.length - 1);
+      xml = r.tabXml; wbText = r.wb;
+      for (const [pth, txt] of r.others) changed.set(pth, txt);
+    }
     const { head, rows, tail } = splitSheet(xml);
     const byRow = new Map(rows.map(r => [r.r, r]));
     const newEnd = Math.max(tab.areaEnd, tab.sharedMax, tab.dataStart + list.length - 1);
-    if (list.length > tab.capacity) throw new AppError(`'${ch}' 탭 입력 용량(${tab.capacity}행)을 넘었습니다.`);
     const out = [];
     for (const r of rows) if (r.r < tab.dataStart) out.push(r.raw);
     const maxCol = tab.lastCol;
@@ -89,11 +98,11 @@ export async function exportWorkbook(learn, plan, opt = {}) {
       return `<autoFilter ref="${a1}${r1}:${a2}${lastDataRow}"`;
     });
     changed.set(tab.path, newHead + out.join('') + newTail);
-    report.tabs[ch] = { written: list.length, cleared: Math.max(0, tab.existing - list.length), capacity: tab.capacity };
+    report.tabs[ch] = { written: list.length, cleared: Math.max(0, tab.existing - list.length), capacity: tab.capacity, extended };
   }
 
   // workbook.xml: 전체 재계산 지정 + _FilterDatabase 범위 갱신
-  let wb = await book.text('xl/workbook.xml');
+  let wb = wbText ?? await book.text('xl/workbook.xml');
   if (/<calcPr\b[^>]*\/>/.test(wb)) {
     wb = wb.replace(/<calcPr\b([^>]*?)\/>/, (m, a) => (/fullCalcOnLoad=/.test(a) ? m : `<calcPr${a} fullCalcOnLoad="1"/>`));
   } else if (/<\/workbook>/.test(wb)) {

@@ -1,5 +1,6 @@
 // 기준 발주통합 XLSX(발주DB·상품마스터·입력 3탭)에서 거래처·품목·단가·양식을 자동 학습한다.
 import { openXlsx, sharedStrings, styleFormats, scanRows, cellValue, splitSheet, rowCells } from './xlsx.js';
+import { analyzeExtension } from './extend.js';
 import { AppError, mode, squash, fromSerial } from './util.js';
 
 export const CHANNELS = ['온라인', '위탁사', '공구'];
@@ -170,6 +171,12 @@ export async function learnWorkbook(u8, progress = () => {}) {
   progress('tabs', '온라인·위탁사·공구 탭 구조 확인');
   const tabs = {};
   for (const name of CHANNELS) tabs[name] = await readTab(book, name, ss, fmts);
+  // 입력 영역 아래에 내용이 있으면(=용량 한계) 행 확장이 안전한지 미리 분석
+  for (const name of CHANNELS) {
+    const t = tabs[name];
+    t.below = Number.isFinite(t.capacity) ? t.dataStart - 1 + t.capacity + 1 : null;
+    t.extend = t.below == null ? { ok: true, blockers: [], refs: {} } : await analyzeExtension(book, t, t.below);
+  }
 
   // 현재 탭에 있는 날짜→주차 기록도 앵커로 사용
   for (const name of CHANNELS) for (const a of tabs[name].anchors) weekAnchors.set(a.date, { month: a.month, week: a.week });

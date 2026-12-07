@@ -1,7 +1,8 @@
 // 화면: 스튜디오식 단계 진행(파일 투입 → 학습 → 변환 → 보류 처리 → 발주통합 → 송장). 서버 전송·저장 없음.
 import { learnWorkbook, CHANNELS } from './learn.js';
 import { readInput } from './parse.js';
-import { buildPlan } from './build.js';
+import { buildPlan, rowKey } from './build.js';
+import { runFinal, makeFingerprint } from './final.js';
 import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
 import { toSerial, fromSerial, pad2 } from './util.js';
@@ -28,6 +29,7 @@ const STEPS = [
   { id: 'holds', title: '보류 처리', sub: '확신할 수 없는 건만 확인' },
   { id: 'export', title: '발주통합 만들기', sub: '3개 탭 입력 영역 교체 후 저장' },
   { id: 'invoice', title: '송장 출력용 엑셀', sub: '롯데 B-type[지정송하인]' },
+  { id: 'final', title: '출고 전 최종 검증', sub: '원본→발주통합→B-type→포장리스트 대조' },
 ];
 
 const today = new Date();
@@ -35,12 +37,13 @@ const state = {
   step: 'files', busy: null,
   base: null, learn: null, learnError: null,
   files: [], plan: null,
-  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {} },
+  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {} },
   outDate: toSerial(today.getFullYear(), today.getMonth() + 1, today.getDate()),
   weekOverride: null,
   sender: { name: SETTINGS.senderName, phone: '', zip: '', addr: '' },
   invoiceChannels: [...CHANNELS], mergeSamePerson: false,
   exported: null, invoiceDone: false, allowPartial: false,
+  approvals: { settlement: false, priceDiff: false }, packAck: {}, shipped: new Set(), final: null, finalError: null, allowReview: false,
 };
 
 const logEl = $('#log');
@@ -60,6 +63,7 @@ function stepStatus() {
   s.holds = !state.plan ? 'todo' : state.plan.holds.length ? 'warn' : 'done';
   s.export = state.exported ? 'done' : 'todo';
   s.invoice = state.invoiceDone ? 'done' : 'todo';
+  s.final = state.busy === 'final' ? 'busy' : !state.final ? 'todo' : state.final.result.status === 'pass' ? 'done' : 'warn';
   return s;
 }
 const reachable = id => {
@@ -126,16 +130,17 @@ async function runLearn() {
 }
 
 function rebuild() {
-  if (!state.learn) { state.plan = null; return; }
+  if (!state.learn) { state.plan = null; state.final = null; return; }
   try {
     const yr = fromSerial(state.outDate).y;
     void yr;
     state.plan = buildPlan(state.learn, state.files.map(f => f.parsed), {
       outDate: state.outDate, week: state.weekOverride, decisions: state.decisions,
-      invoiceChannels: state.invoiceChannels, mergeSamePerson: state.mergeSamePerson,
+      invoiceChannels: state.invoiceChannels, mergeSamePerson: state.mergeSamePerson, shipped: state.shipped, packAck: state.packAck,
     });
-    state.exported = null; state.invoiceDone = false; state.allowPartial = false;
-  } catch (e) { state.plan = null; log(`변환 오류: ${e.message}`, true); }
+    // 입력·결정·설정이 바뀌면 이전 통과 상태는 즉시 무효. 세 파일은 다음 검증에서 같은 회차로 다시 만든다.
+    state.exported = null; state.invoiceDone = false; state.allowPartial = false; state.final = null; state.finalError = null; state.allowReview = false;
+  } catch (e) { state.plan = null; state.final = null; log(`변환 오류: ${e.message}`, true); }
 }
 
 // ── 다운로드 ─────────────────────────────
@@ -151,7 +156,7 @@ const ymd6 = () => { const d = fromSerial(state.outDate); return `${String(d.y).
 function render() {
   renderSteps();
   const pane = $('#pane'); pane.replaceChildren();
-  ({ files: paneFiles, learn: paneLearn, convert: paneConvert, holds: paneHolds, export: paneExport, invoice: paneInvoice })[state.step](pane);
+  ({ files: paneFiles, learn: paneLearn, convert: paneConvert, holds: paneHolds, export: paneExport, invoice: paneInvoice, final: paneFinal })[state.step](pane);
 }
 
 function dropzone() {
@@ -188,7 +193,13 @@ function paneFiles(pane) {
         h('option', { value: '' }, '거래처 직접 선택…'), ...[...state.learn.vendors.values()].map(v => h('option', { value: v.norm }, v.name)));
       td.append(sel);
     }
-    return h('tr', {}, ...cells, td, h('td', {}, p.kind === 'base' ? '' : h('button', { class: 'danger', onclick: () => { state.files.splice(i, 1); rebuild(); render(); } }, '제거')));
+    let skip = null;
+    if (['cafe24', 'vendor'].includes(p.kind) && state.plan) {
+      const cur = state.decisions.skipFile[p.hash];
+      if (cur !== undefined) skip = h('div', {}, `제외됨${typeof cur === 'string' && cur ? ` — ${cur}` : ' — 사유 없음(최종 검증 실패)'} `, h('button', { class: 'ghost', onclick: () => { delete state.decisions.skipFile[p.hash]; rebuild(); render(); } }, '제외 취소'));
+      else { const why = h('input', { type: 'text', placeholder: '제외 사유', size: 12 }); skip = h('div', {}, why, h('button', { class: 'ghost', onclick: () => { const t = why.value.trim(); if (!t) { log('제외 사유를 입력하세요', true); return; } state.decisions.skipFile[p.hash] = t; rebuild(); render(); } }, '사유 남기고 제외')); }
+    }
+    return h('tr', {}, ...cells, td, h('td', {}, skip, p.kind === 'base' ? '' : h('button', { class: 'danger', onclick: () => { state.files.splice(i, 1); rebuild(); render(); } }, '목록에서 제거')));
   });
   pane.append(h('div', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, '파일'), h('th', {}, '인식 결과'), h('th', { class: 'n' }, '행'), h('th', {}, '상세'), h('th', {}, ''))), h('tbody', {}, rows)))));
@@ -212,7 +223,7 @@ function paneLearn(pane) {
     h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['거래처', '구분', '태그', '학습 품목', 'DB 행'].map(t => h('th', {}, t)))),
       h('tbody', {}, gg.map(({ v, ch }) => h('tr', {}, h('td', {}, v.name), h('td', {}, h('span', { class: `tag ${ch === '공구' ? 'warn' : ''}` }, ch), v.channel !== ch ? h('span', { class: 'muted' }, ` (DB에는 ${v.channel})`) : null),
         h('td', {}, v.tag ? `[${v.tag}]` : '-'), h('td', { class: 'n' }, v.entries.size), h('td', { class: 'n' }, fmt(v.rows))))))));
-  c.append(h('p', { class: 'muted' }, '입력 영역: ' + CHANNELS.map(ch => `${ch} ${L.tabs[ch].dataStart}행~ (현재 ${L.tabs[ch].existing}행, 최대 ${Number.isFinite(L.tabs[ch].capacity) ? L.tabs[ch].capacity : '제한 없음'}행)`).join(' · ')));
+  c.append(h('p', { class: 'muted' }, '입력 영역: ' + CHANNELS.map(ch => `${ch} ${L.tabs[ch].dataStart}행~ (현재 ${L.tabs[ch].existing}행, ${Number.isFinite(L.tabs[ch].capacity) ? `서식 ${L.tabs[ch].capacity}행, ${L.tabs[ch].extend?.ok ? '넘으면 하단 영역을 밀어 자동 확장' : '확장 불가 — ' + (L.tabs[ch].extend?.blockers?.[0] || '')}` : '제한 없음'})`).join(' · ')));
 }
 
 function paneConvert(pane) {
@@ -260,6 +271,10 @@ function paneHolds(pane) {
         h('option', { value: '' }, '품목 직접 지정…'), ...cat.map(e => h('option', { value: e.key }, e.detail))));
       if (x.suggest) act.append(h('button', { class: 'ghost', onclick: () => { state.decisions.accept[x.id] = true; rebuild(); render(); } }, `제안 승인: ${x.suggest.sans}`));
     }
+    if (x.kind !== 'capacity') {
+      const why = h('input', { type: 'text', placeholder: '제외 사유', size: 12 });
+      act.append(h('div', {}, why, h('button', { class: 'ghost', onclick: () => { const t = why.value.trim(); if (!t) { log('제외 사유를 입력하세요', true); return; } state.decisions.excludeRow[x.id] = t; rebuild(); render(); } }, '사유 남기고 제외')));
+    }
     return h('tr', {}, h('td', {}, x.file), h('td', {}, x.channel || '-'), h('td', {}, `${x.src?.sheet ? x.src.sheet + ' ' : ''}${x.src?.row ?? ''}행`),
       h('td', {}, x.item, x.option ? h('div', { class: 'muted' }, x.option) : null), h('td', { class: 'n' }, x.qty ?? ''), h('td', {}, x.reason), act);
   });
@@ -284,11 +299,13 @@ function paneExport(pane) {
       ' 위 파일이 빠진 것을 확인했고, 검토용으로만 받겠습니다'));
   }
   if (P.review) card.append(h('div', { class: 'note warn' }, `${P.holds.length ? `보류 ${P.holds.length}건` : ''}${P.holds.length && P.unread.length ? ', ' : ''}${P.unread.length ? `빠진 파일 ${P.unread.length}개` : ''}가 있어 파일명에 '검토용'이 붙습니다.`));
+  card.append(h('div', { class: 'note warn' }, '이 화면에서 받는 파일은 검토용입니다. 출고용 파일은 7단계 "출고 전 최종 검증"을 통과해야 받을 수 있습니다.'));
   const btn = h('button', { disabled: P.unread.length > 0 && !state.allowPartial, onclick: async () => {
     btn.disabled = true; log('발주통합 파일 작성 중…');
     try {
-      const name = `발주통합_${ymd6()}${P.review ? '_검토용' : ''}${P.unread.length ? '_파일누락' : ''}.xlsx`;
-      const res = await exportWorkbook(L, P);
+      const ok = await releasedOk();
+      const name = `발주통합_${ymd6()}${ok ? '' : '_검토용'}${P.unread.length ? '_파일누락' : ''}.xlsx`;
+      const res = ok ? { bytes: state.final.bytes.workbook, report: state.final.exportReport } : await exportWorkbook(L, P);
       state.exported = res; download(res.bytes, name);
       log(`저장: ${name} (변경 없는 파트 ${res.report.check.identicalParts}/${res.report.check.totalParts - 1} 동일${res.report.check.problems.length ? ', 점검 문제 ' + res.report.check.problems.length : ''})`, !!res.report.check.problems.length);
     } catch (e) { log(`내보내기 실패: ${e.message}`, true); state.exportError = e.message; }
@@ -298,6 +315,8 @@ function paneExport(pane) {
   if (state.exportError) card.append(h('div', { class: 'note bad' }, state.exportError));
   if (state.exported) {
     const r = state.exported.report;
+    const ext = Object.entries(r.tabs || {}).filter(([, v]) => v.extended > 0);
+    if (ext.length) card.append(h('div', { class: 'note warn' }, `행 확장 적용: ${ext.map(([ch, v]) => `${ch} 탭 +${v.extended}행`).join(', ')} — 하단 요약표·피벗·다른 시트 참조를 함께 이동했습니다. 피벗 테이블은 열 때 새로 고침되며, 엑셀 데스크톱에서 열어 요약표와 피벗을 확인하세요(미확인).`));
     card.append(h('div', { class: `note ${r.check.problems.length ? 'bad' : 'ok'}` }, r.check.problems.length ? '자체 점검 문제: ' + r.check.problems.join(' / ') : `자체 점검 통과 — 다른 시트 ${r.check.identicalParts}개 파트는 원본과 동일, 3개 탭 행 수 일치. 엑셀에서 열면 전체 재계산이 실행됩니다.`));
     card.append(h('p', { class: 'muted' }, '피벗/요약표는 갱신되지 않습니다. 엑셀에서 새로고침하세요. 원본 파일은 변경하지 않았습니다.'));
     card.append(h('button', { class: 'ghost', onclick: () => { state.step = 'invoice'; render(); } }, '다음: 송장 출력용 엑셀'));
@@ -308,7 +327,7 @@ function paneExport(pane) {
 function paneInvoice(pane) {
   const P = state.plan;
   const inv = P.invoice;
-  const set = (k, v) => { state.sender[k] = v; };
+  const set = (k, v) => { state.sender[k] = v; state.final = null; };
   const card = h('div', { class: 'card' }, h('h2', {}, '6. 송장 출력용 엑셀 (롯데 B-type[지정송하인])'),
     h('p', { class: 'muted' }, '송하인 정보는 저장하지 않습니다. 송장 샘플 xlsx를 함께 끌어다 놓으면 자동으로 채워집니다.'),
     h('div', { class: 'grid2' },
@@ -320,16 +339,122 @@ function paneInvoice(pane) {
     h('div', { class: 'grid2' }, h('div', { class: 'stat' }, h('b', {}, fmt(inv.count)), '송장 건수'), h('div', { class: 'stat' }, h('b', {}, fmt(inv.candidates)), '합포장 후보(수령인 동일)'),
       h('div', { class: 'stat' }, h('b', {}, fmt(inv.skippedCourier)), '롯데택배 아님(제외)')));
   if (!state.sender.phone) card.append(h('div', { class: 'note warn' }, '송하인 전화번호가 비어 있습니다. 입력하거나 송장 샘플을 투입하세요.'));
-  if (P.review) card.append(h('div', { class: 'note bad' }, '검토용 상태입니다(보류·빠진 파일 있음). 이 송장 파일은 실제 출고에 쓰지 마세요.'));
+  card.append(h('div', { class: 'note bad' }, P.review ? '검토용 상태입니다(보류·빠진 파일 있음). 이 송장 파일은 실제 출고에 쓰지 마세요.' : '최종 검증(7단계) 통과 전의 송장 파일은 검토용입니다. 실제 출고에 쓰지 마세요.'));
+  if (inv.confirm.length || inv.invoices.some(v => v.acked)) card.append(confirmList(inv));
   card.append(h('div', { class: 'row' }, h('button', { disabled: !inv.count, onclick: async () => {
-    const bytes = await makeInvoiceXlsx(inv.invoices, state.sender);
-    download(bytes, `송장_B-type_${ymd6()}.xlsx`); state.invoiceDone = true; log(`송장 파일 저장: ${inv.count}건`); render();
-  } }, '송장 XLSX 다운로드')));
+    const ok = await releasedOk();
+    const bytes = ok ? state.final.bytes.invoice : await makeInvoiceXlsx(inv.invoices, state.sender);
+    download(bytes, `송장_B-type_${ymd6()}${ok ? '' : '_검토용'}.xlsx`); state.invoiceDone = true; log(`송장 파일 저장: ${inv.count}건${ok ? '' : ' (검토용)'}`); render();
+  } }, '송장 XLSX 다운로드'), h('button', { class: 'ghost', onclick: () => { state.step = 'final'; render(); } }, '다음: 출고 전 최종 검증')));
   const prev = inv.invoices.slice(0, 8);
   card.append(h('h3', {}, '미리보기(상위 8건, 이름은 마스킹)'),
     h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['받는사람', '우편번호', '상품명1'].map(t => h('th', {}, t)))),
       h('tbody', {}, prev.map(v => h('tr', {}, h('td', {}, v.recipient.slice(0, 1) + '*'.repeat(Math.max(0, v.recipient.length - 1))), h('td', {}, v.zip), h('td', {}, v.product)))))));
   pane.append(card);
+}
+
+// ── 출고 전 최종 검증 ─────────────────────────────
+const ctxNow = () => ({ decisions: state.decisions, outDate: state.outDate, week: state.weekOverride, invoiceChannels: state.invoiceChannels, mergeSamePerson: state.mergeSamePerson,
+  approvals: state.approvals, packAck: state.packAck, shipped: state.shipped, sender: state.sender });
+
+// 통과한 검증이 지금 입력·결정·설정과 같은 회차인지 다시 확인(화면 상태만 믿지 않는다)
+async function releasedOk() {
+  const F = state.final;
+  if (!F || F.result.status !== 'pass' || F.plan !== state.plan) return false;
+  return (await makeFingerprint(state.files.map(f => f.parsed), ctxNow())) === F.fingerprint;
+}
+
+async function runFinalNow() {
+  state.busy = 'final'; state.finalError = null; state.final = null; state.allowReview = false; render();
+  try {
+    const r = await runFinal({ learn: state.learn, plan: state.plan, files: state.files.map(f => f.parsed), ctx: ctxNow() });
+    state.final = { ...r, plan: state.plan };
+    log(`최종 검증: ${{ pass: '통과', review: '확인 필요', fail: '실패' }[r.result.status]} (송장 ${r.result.counts.invoices}건)`, r.result.status !== 'pass');
+  } catch (e) { state.finalError = e.message; log(`최종 검증 오류: ${e.message}`, true); }
+  state.busy = null; render();
+}
+
+function confirmList(inv) {
+  const rows = inv.invoices.filter(v => v.confirm.length);
+  return h('div', { class: 'note warn' }, h('b', {}, `담당자 확인 필요 송장 ${inv.confirm.length}건`),
+    h('ul', {}, rows.map(v => h('li', {}, h('label', {}, h('input', { type: 'checkbox', checked: v.acked, onchange: e => { state.packAck[v.id] = e.target.checked; rebuild(); render(); } }),
+      ` ${v.channel} · ${v.recipient.slice(0, 1)}${'*'.repeat(Math.max(0, v.recipient.length - 1))} · ${v.rows[0]._src.file} ${v.rows[0]._src.row}행 — ${v.confirm.join(' / ')} (확인함)`)))));
+}
+
+const TAG = { pass: ['통과', 'ok'], review: ['확인 필요', 'warn'], fail: ['실패', 'bad'] };
+const tagOf = st => h('span', { class: `tag ${TAG[st][1]}` }, TAG[st][0]);
+
+function paneFinal(pane) {
+  const P = state.plan, F = state.final;
+  const card = h('div', { class: 'card' }, h('h2', {}, '7. 출고 전 최종 검증'),
+    h('p', { class: 'muted' }, '화면 집계가 아니라 실제로 내보낼 발주통합·B-type·포장리스트 XLSX를 같은 회차로 만들어 다시 읽고, 원본·발주DB 기준과 대조합니다.'),
+    h('div', { class: 'note warn' }, '출고 예정 건(운송장번호 미부여) 기준의 내부 대조입니다. 11/27 수작업본 등 실자료 대조와 롯데 업로드 접수는 확인하지 않았습니다. 포장리스트는 11/27 파일을 텍스트로만 확인한 근사 양식입니다.'));
+  pane.append(card);
+  if (P.unread.length || P.holds.length) card.append(h('div', { class: 'note bad' }, `읽지 못한 파일 ${P.unread.length}개, 보류 ${P.holds.length}건이 남아 있습니다. 검증은 실행되지만 통과할 수 없습니다.`));
+  card.append(h('div', { class: 'row' },
+    h('label', {}, h('input', { type: 'checkbox', checked: state.approvals.settlement, onchange: e => { state.approvals.settlement = e.target.checked; state.final = null; render(); } }),
+      ' 정산 기준 승인: 파일에 단가가 없으면 발주DB 이력 단가(최빈값), 온라인은 학습 수수료율, 비교 허용오차 ±0.5원'),
+    h('label', {}, h('input', { type: 'checkbox', checked: state.approvals.priceDiff, onchange: e => { state.approvals.priceDiff = e.target.checked; state.final = null; render(); } }),
+      ' 파일 단가와 발주DB 단가가 다른 건을 확인했고 적용 단가를 인정함')));
+  if (P.invoice.confirm.length) card.append(confirmList(P.invoice));
+  card.append(h('div', { class: 'row' }, h('button', { disabled: state.busy === 'final', onclick: runFinalNow }, F ? '최종 검증 다시 실행' : '최종 검증 실행')));
+  if (state.busy === 'final') card.append(h('progress'));
+  if (state.finalError) card.append(h('div', { class: 'note bad' }, state.finalError));
+  if (!F) { card.append(h('p', { class: 'muted' }, '입력 파일·보류 처리·합포장·송하인·승인 기준 중 하나라도 바뀌면 이전 통과는 즉시 해제되고, 세 파일을 같은 회차로 다시 만들어 검증합니다.')); return; }
+
+  const R = F.result;
+  pane.append(h('div', { class: 'card' }, h('h3', {}, '종합 판정: ', tagOf(R.status), h('span', { class: 'muted' }, ` 회차 ${F.fp8} · ${R.kind}`)),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'stat' }, h('b', {}, fmt(R.counts.invoices)), '송장(포장) 수'),
+      h('div', { class: 'stat' }, h('b', {}, fmt(R.counts.eligibleRows)), '출고 확정 행(롯데택배)'),
+      h('div', { class: 'stat' }, h('b', {}, fmt(R.counts.holds)), '보류(미포함)'),
+      h('div', { class: 'stat' }, h('b', {}, fmt(Object.values(R.counts.courier).reduce((a, b) => a + b, 0))), '직접배송·타 택배(제외)')),
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['판정', '검증 항목', '실패', '확인 필요', '수정할 단계'].map(t => h('th', {}, t)))),
+      h('tbody', {}, R.checks.map(c => h('tr', {}, h('td', {}, tagOf(c.status)), h('td', {}, c.title), h('td', { class: 'n' }, c.items.filter(i => i.level === 'fail').length),
+        h('td', { class: 'n' }, c.items.filter(i => i.level === 'review').length), h('td', {}, c.status === 'pass' ? '' : c.fix || ''))))))));
+
+  const probs = R.checks.filter(c => c.items.some(i => i.level === 'fail' || i.level === 'review'));
+  if (probs.length) pane.append(h('div', { class: 'card' }, h('h3', {}, '불일치·확인 목록(파일·행·수정할 단계)'),
+    ...probs.map(c => h('details', { open: c.status === 'fail' }, h('summary', {}, tagOf(c.status), ` ${c.title}`),
+      h('ul', {}, c.items.filter(i => i.level !== 'info').slice(0, 100).map(i => h('li', {}, h('b', {}, i.level === 'fail' ? '실패 ' : '확인 '), i.msg, i.fix ? h('span', { class: 'muted' }, ` → ${i.fix}`) : null)),
+        c.items.filter(i => i.level !== 'info').length > 100 ? h('li', { class: 'muted' }, `… 외 ${c.items.filter(i => i.level !== 'info').length - 100}건(대조표 파일에서 전체 확인)`) : null)))));
+
+  pane.append(h('div', { class: 'card' }, h('h3', {}, '파일별 처리 건수'),
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '채널', '원본 유효 행', '변환(원본 행)', '발주통합 행', '보류', '사유 남긴 제외'].map((t, i) => h('th', { class: i > 1 ? 'n' : '' }, t)))),
+      h('tbody', {}, R.fileTable.map(r => h('tr', {}, h('td', {}, r.name), h('td', {}, r.channel), h('td', { class: 'n' }, fmt(r.read)), h('td', { class: 'n' }, fmt(r.converted)),
+        h('td', { class: 'n' }, fmt(r.outRows)), h('td', { class: 'n' }, fmt(r.held)), h('td', { class: 'n' }, fmt(r.excluded))))))),
+    h('p', { class: 'muted' }, '주문 한 행이 여러 품목으로 나뉘면 "변환(원본 행)"보다 "발주통합 행"이 많을 수 있습니다. 행 수가 같아야 한다고 보지 않고 원본 행마다 변환·보류·제외 중 하나로 추적합니다.')));
+  pane.append(h('div', { class: 'card' }, h('h3', {}, '채널별 처리'),
+    h('table', {}, h('thead', {}, h('tr', {}, ...['채널', '발주통합 행', '수량', '정산가 합'].map((t, i) => h('th', { class: i ? 'n' : '' }, t)))),
+      h('tbody', {}, CHANNELS.map(ch => h('tr', {}, h('td', {}, ch), h('td', { class: 'n' }, fmt(R.counts.channels[ch].rows)), h('td', { class: 'n' }, fmt(R.counts.channels[ch].qty)), h('td', { class: 'n' }, fmt(Math.round(R.counts.channels[ch].settle)))))))));
+  pane.append(h('div', { class: 'card' }, h('h3', {}, `품목별 출고 수량 (${R.itemRows.length}종, 박스·벌크 별도)`),
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['품목', '계산', '발주통합', 'B-type', '포장 상품명', '포장 합계표', '일치'].map((t, i) => h('th', { class: i && i < 6 ? 'n' : '' }, t)))),
+      h('tbody', {}, R.itemRows.map(r => h('tr', {}, h('td', {}, r.item), h('td', { class: 'n' }, r.plan), h('td', { class: 'n' }, r.workbook), h('td', { class: 'n' }, r.btype), h('td', { class: 'n' }, r.packingRows), h('td', { class: 'n' }, r.packing), h('td', {}, r.ok ? 'O' : 'X'))))))));
+  if (R.settleDiffs.length) pane.append(h('div', { class: 'card' }, h('h3', {}, `정산가 근거 확인 ${R.settleDiffs.length}건`),
+    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '행', '품목', '적용', '파일 단가', 'DB 단가', '사유'].map(t => h('th', {}, t)))),
+      h('tbody', {}, R.settleDiffs.slice(0, 100).map(d => h('tr', {}, h('td', {}, d.file), h('td', {}, `${d.row}행`), h('td', {}, d.item), h('td', { class: 'n' }, d.applied ?? ''), h('td', { class: 'n' }, d.fileUnit ?? ''), h('td', { class: 'n' }, d.dbUnit ?? ''), h('td', {}, d.reason))))))));
+
+  const pass = R.status === 'pass';
+  const dlCard = h('div', { class: 'card' }, h('h3', {}, pass ? '출고용 다운로드(같은 회차 3개 파일)' : '출고용 다운로드 차단'));
+  if (!pass) dlCard.append(h('div', { class: 'note bad' }, '불일치·확인 필요·누락이 있어 출고용 파일은 받을 수 없습니다. 위 목록의 단계에서 고친 뒤 다시 검증하세요. 아래 체크 시 "검토용" 이름으로만 받을 수 있습니다.'),
+    h('label', {}, h('input', { type: 'checkbox', checked: state.allowReview, onchange: e => { state.allowReview = e.target.checked; render(); } }), ' 검토용으로만 받겠습니다(출고에 쓰지 않음)'));
+  const mk = (label, kind) => h('button', { disabled: !pass && !state.allowReview, onclick: async () => {
+    const ok = await releasedOk();
+    if (!ok && !state.allowReview) { log('최종 검증이 지금 상태와 맞지 않아 출고용 파일을 받을 수 없습니다. 다시 검증하세요.', true); return; }
+    const suf = `${ok ? '' : '_검토용'}${P.unread.length ? '_파일누락' : ''}`;
+    download(F.bytes[kind], { workbook: `발주통합_${ymd6()}${suf}.xlsx`, invoice: `송장_B-type_${ymd6()}${suf}.xlsx`, packing: `포장리스트_${ymd6()}${suf}.xlsx` }[kind]);
+    log(`${label} 저장${ok ? '' : ' (검토용)'}`);
+  } }, label);
+  dlCard.append(h('div', { class: 'row' }, mk('발주통합 XLSX', 'workbook'), mk('송장 B-type XLSX', 'invoice'), mk('포장리스트 XLSX', 'packing'),
+    h('button', { class: 'ghost', onclick: () => download(F.bytes.report, `최종검증_대조표_${ymd6()}.xlsx`) }, '검증 대조표 XLSX(마스킹)')));
+  if (pass) dlCard.append(h('p', { class: 'muted' }, '대조표에는 원주문번호·품목·수량과 송장의 연결이 남습니다(받는사람은 마스킹). 이 파일은 PC에만 저장되며 어디에도 전송되지 않습니다.'),
+    h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: () => {
+      for (const v of P.invoice.invoices) for (const r of v.rows) state.shipped.add(rowKey(r));
+      log(`이 회차 ${P.invoice.count}건을 출고 완료로 표시(이 브라우저 탭 메모리에만 기록)`); rebuild(); render();
+    } }, '이 회차를 출고 완료로 표시'),
+      h('span', { class: 'muted' }, '표시 후 늦은 메일 파일을 추가하면 이미 출고한 행은 제외하고 추가분만 새 회차로 처리합니다. 전체를 다시 처리하지 않습니다.')));
+  if (P.invoice.excluded.shipped) dlCard.append(h('p', { class: 'muted' }, `이미 출고한 ${P.invoice.excluded.shipped}행은 이번 회차 B-type·포장리스트에서 제외되었습니다.`));
+  pane.append(dlCard);
 }
 
 render();
