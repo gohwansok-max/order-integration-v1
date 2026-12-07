@@ -1,94 +1,33 @@
 <!doctype html>
 <html lang="ko">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <meta name="referrer" content="no-referrer">
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./styles.css">
-  <script defer src="./vendor/jszip.min.js"></script>
-  <script type="module" src="./app.js"></script>
-  <title>발주통합 v1 | 코엔에프</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>발주통합 v1</title>
+<link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="top"><div class="wrap bar"><span class="company"><span class="mark" aria-hidden="true">K</span>코엔에프 출고</span><span class="local">브라우저에서 처리</span></div></header>
-  <main class="wrap">
-    <div class="intro">
-      <h1>발주통합 <small>v1</small></h1>
-      <p>카페24와 메일 주문을 온라인·위탁사·공구 시트로 정리합니다.</p>
+<header class="top">
+  <div>
+    <h1>발주통합 <small>v1</small></h1>
+    <p>발주통합 파일의 <b>발주DB</b>를 학습해, 메일 발주서·카페24 CSV를 온라인/위탁사/공구 탭에 자동 정리하고 롯데 송장 파일까지 만듭니다.</p>
+  </div>
+  <div class="badge" title="파일은 이 PC의 브라우저 안에서만 처리되고 어디로도 전송·저장되지 않습니다">🔒 이 PC 안에서만 처리 · 전송/저장 없음</div>
+</header>
+
+<main class="layout">
+  <nav aria-label="진행 단계">
+    <ol id="steps"></ol>
+    <div class="logbox">
+      <h3>진행 기록</h3>
+      <ul id="log" aria-live="polite"></ul>
     </div>
-
-    <section class="panel" aria-labelledby="inputs-title">
-      <h2 id="inputs-title">주문 파일 준비</h2>
-      <div class="grid">
-        <label class="field" for="config">주문 양식 설정 <span>JSON</span><input type="file" id="config" accept=".json"></label>
-        <label class="field" for="template">사용 중인 발주통합 양식 <span>XLSX</span><input type="file" id="template" accept=".xlsx"></label>
-        <label class="field" for="cafe">카페24 주문 <span>CSV</span><input type="file" id="cafe" accept=".csv"></label>
-        <div class="field date"><label for="ship-date">출고일 <span>선택</span></label><input type="date" id="ship-date"><small>설정에 출고일 열이 있는 시트에 적용합니다.</small></div>
-      </div>
-      <details id="template-panel" class="drop">
-        <summary>선택한 발주통합 양식 등록</summary>
-        <p>주문 양식 설정에 지정된 헤더와 입력 영역을 확인합니다. 새 결과 파일의 온라인·위탁사·공구 입력 영역은 이번 주문으로 교체됩니다.</p>
-        <p id="template-range"></p>
-        <label><input id="template-confirm" type="checkbox"> 세 시트의 입력 영역을 확인했습니다.</label>
-        <div class="actions"><button id="template-register" class="secondary" type="button">선택한 양식 등록</button><button id="template-save" class="secondary" type="button" disabled>등록 설정 내려받기</button></div>
-        <p id="template-status" role="status"></p>
-      </details>
-      <details id="db-panel" class="drop">
-        <summary>발주DB에서 거래처·품목 등록</summary>
-        <p>기준 파일의 발주DB를 불러옵니다. 기존 주문이 있는 원본은 아래에서 따로 선택할 수 있습니다.</p>
-        <label for="db-file">발주DB 원본 <span>선택 · XLSX</span></label>
-        <input id="db-file" type="file" accept=".xlsx">
-        <div class="actions"><button class="secondary" id="db-load" type="button">발주DB 불러오기</button></div>
-        <p id="db-status" role="status"></p>
-        <form id="db-form" hidden>
-          <div class="grid db-grid">
-            <label>거래처<select id="db-partner"></select></label>
-            <label>품목<select id="db-item"></select></label>
-            <label>적용할 주문 양식<select id="db-source" required></select></label>
-            <label>원본 품목 식별 방식<select id="db-mode"><option value="code">품목코드</option><option value="name">상품명·옵션</option></select></label>
-            <label id="db-code-field">원본 품목코드<input id="db-code" type="text"></label>
-            <label id="db-name-field" hidden>원본 상품명<input id="db-name" type="text"></label>
-            <label id="db-option-field" hidden>원본 옵션<input id="db-option" type="text"></label>
-            <label>포장<select id="db-pack" required><option value="">선택</option><option value="box">박스</option><option value="bulk">벌크</option></select></label>
-            <label>입수<input id="db-units" type="number" min="1" step="1" required></label>
-          </div>
-          <p>원본 주문의 식별자와 포장·입수를 확인한 후 선택한 품목을 등록하세요.</p>
-          <div class="actions"><button id="db-add" type="submit">확인한 품목 등록</button><button id="db-save" class="secondary" type="button" disabled>등록 설정 내려받기</button></div>
-        </form>
-      </details>
-      <div class="drop" id="drop">
-        <label for="mail">메일 첨부 주문 <span>XLSX 여러 개</span></label>
-        <p>파일을 여기에 놓거나 아래에서 선택하세요.</p>
-        <input type="file" id="mail" accept=".xlsx" multiple>
-        <ul id="mail-list" class="mail-list"></ul>
-      </div>
-      <div class="actions"><button id="run" type="button">주문 검토</button><button id="clear" class="secondary" type="button">입력 지우기</button></div>
-      <p id="status" class="status" role="status">설정과 기준 파일, 주문 파일을 선택하세요.</p>
-    </section>
-
-    <section class="panel" id="review" hidden aria-labelledby="review-title">
-      <div class="review-head"><h2 id="review-title">검토 결과</h2><strong id="badge" class="badge"></strong></div>
-      <div id="channels" class="channels"></div>
-      <div id="reports"></div>
-      <h3>변환된 품목별 수량</h3>
-      <div id="totals" class="table-wrap"></div>
-      <div class="actions"><button id="export" type="button" disabled>XLSX 다운로드</button> <span id="export-note"></span></div>
-    </section>
-
-    <details class="samples">
-      <summary>가상 예제 파일</summary>
-      <p>합성 데이터입니다. 설정, 기준 파일, CSV와 두 메일 첨부를 먼저 내려받고 위에서 선택하세요. 미인식 양식은 보류 테스트에 사용할 수 있습니다.</p>
-      <div class="links">
-        <a download href="./examples/demo-config.json">가상 설정</a>
-        <a download href="./examples/demo-template.xlsx">기준 XLSX</a>
-        <a download href="./examples/demo-cafe24.csv">카페24 CSV</a>
-        <a download href="./examples/demo-vendor.xlsx">위탁사 발주서</a>
-        <a download href="./examples/demo-group.xlsx">공구 발주서</a>
-        <a download href="./examples/demo-unknown.xlsx">미인식 양식</a>
-      </div>
-    </details>
-  </main>
+  </nav>
+  <section id="pane" aria-live="polite"></section>
+</main>
+<noscript>이 앱은 JavaScript가 필요합니다.</noscript>
+<script type="module" src="./src/app.js"></script>
 </body>
 </html>
