@@ -197,9 +197,9 @@ export async function verifyBundle({ learn, plan, files, bytes, opt = {} }) {
     const multi = sib && sib.length > 1 && new Set(sib.map(r => r.pay)).size === 1 && src.pay > 0 && sib.every(r => r.gross > 0);
     const sum = list.reduce((a, x) => a + (x.o.num.판매가 ?? 0), 0);
     if (multi) {
-      const gsum = sib.reduce((a, r) => a + r.gross, 0);
-      const want = src.pay * src.gross / gsum;
-      if (Math.abs(sum - want) > 1.5) add(c5, 'fail', `${fileName} ${src.src.row}행: 다품목 주문 결제액 ${src.pay} 중 이 품목 몫 ${want.toFixed(0)} ≠ 발주통합 판매가 합 ${sum}`, list[0].loc);
+      // 품목별 몫은 개당 판매가 이력 또는 상품구매금액 비율로 정해지므로 값 자체를 재계산하지 않고,
+      // 한 품목에 주문 전체 금액이 반복되지 않았는지와 주문 전체 합계가 결제액과 같은지를 확인한다.
+      if (sum >= src.pay && sib.length > 1) add(c5, 'fail', `${fileName} ${src.src.row}행: 다품목 주문 결제액 ${src.pay} 전체가 한 품목에 반영됨(주문당 배분 필요)`, list[0].loc);
       const ok2 = `${fileName}|${src.orderNo}`; orderSum.set(ok2, (orderSum.get(ok2) || 0) + sum);
       continue;
     }
