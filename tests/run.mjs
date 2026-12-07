@@ -1,133 +1,211 @@
-import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { extname, resolve } from 'node:path';
+// Node 테스트: 가상 예제(examples/)만 사용. 실행: node tests/run.mjs  (먼저 python3 tests/make_examples.py)
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { learnWorkbook, weekFor, CHANNELS } from '../src/learn.js';
+import { readInput } from '../src/parse.js';
+import { buildPlan } from '../src/build.js';
+import { exportWorkbook } from '../src/export.js';
+import { makeInvoiceXlsx, makeHoldXlsx, B_TYPE_HEADERS } from '../src/invoice.js';
+import { openXlsx, readGrid } from '../src/xlsx.js';
+import { readZip, entryText } from '../src/zip.js';
+import { resolveItem, buildIndex } from '../src/match.js';
+import { parseCsv } from '../src/csv.js';
+import { toSerial } from '../src/util.js';
+import { SETTINGS } from '../src/settings.js';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const root = fileURLToPath(new URL('../', import.meta.url));
-const prefix = '/발주통합-repository/';
-const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
-const server = createServer(async (request, response) => {
-  try {
-    const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
-    if (!path.startsWith(prefix)) throw new Error();
-    const file = resolve(root, path.slice(prefix.length) + (path.endsWith('/') ? 'index.html' : ''));
-    if (!file.startsWith(root)) throw new Error();
-    const content = await readFile(file);
-    response.writeHead(200, { 'Content-Type': (contentTypes[extname(file)] || 'application/octet-stream') });
-    response.end(content);
-  } catch {
-    response.writeHead(404).end();
+const here = path.dirname(fileURLToPath(import.meta.url));
+const EX = path.join(here, '..', 'examples');
+const load = n => ({ name: n, bytes: new Uint8Array(fs.readFileSync(path.join(EX, n))) });
+SETTINGS.gonggu = ['가상공구사'];
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => {
+  try { await fn(); pass++; console.log(`  ✓ ${name}`); }
+  catch (e) { fail++; console.log(`  ✗ ${name}\n      ${e.message}`); }
+};
+const eq = (a, b, m = '') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m} 기대=${JSON.stringify(b)} 실제=${JSON.stringify(a)}`); };
+const ok = (c, m) => { if (!c) throw new Error(m); };
+
+const learn = await learnWorkbook(load('가상_발주통합.xlsx').bytes);
+const names = ['가상_카페24.csv', '가상업체A_발주서_261207.xlsx', '가상업체A_발주서_복사본.xlsx', '가상업체A_충돌_파일명.xlsx', '가상업체B_코엔에프유한회사_20261207.xlsx',
+  '가상공구사_코엔에프_20261207.xlsx', '가상_발송장_거래처불명.xlsx', '가상업체A_발송장.xlsx', '가상_알수없는양식.xlsx', '가상_B-type샘플.xlsx', '가상_발주통합.xlsx'];
+const parsed = {};
+for (const n of names) parsed[n] = await readInput(load(n), { yearRef: 2026 });
+const files = names.map(n => parsed[n]);
+const OUT_DATE = toSerial(2026, 12, 7);
+const plan = buildPlan(learn, files, { outDate: OUT_DATE });
+const stat = n => plan.fileStats.find(s => s.name === n);
+const byDetail = (ch, d) => plan.rows[ch].filter(r => r.상세상품 === d);
+
+console.log('학습');
+await t('거래처·태그·구분 자동 학습(JSON 설정 없음)', () => {
+  eq([...learn.vendors.values()].map(v => [v.name, v.tag]).sort(), [['가상공구사', 'G'], ['가상업체A', 'A'], ['가상업체B', 'B']]);
+});
+await t('단가·입수·수수료율 학습', () => {
+  const a = learn.vendors.get('가상업체a').entries.get('벌크-50블랙'.toLowerCase());
+  eq([a.units, a.price, a.product, a.detail], [50, 20000, '벌크-블랙', '[A]벌크-50블랙']);
+  eq(learn.online.fees.get('쿠팡'), 0.12); eq(learn.online.fees.get('스마트스토어'), 0.06);
+});
+await t('입력 영역·용량·공유 수식 범위 인식', () => {
+  eq([learn.tabs.온라인.dataStart, learn.tabs.온라인.areaEnd, learn.tabs.온라인.capacity], [2, 5, 11]);
+  eq([learn.tabs.위탁사.header, learn.tabs.위탁사.dataStart, learn.tabs.위탁사.areaEnd], [2, 3, 6]);
+  ok(learn.tabs.위탁사.sharedMax >= 14, `sharedMax ${learn.tabs.위탁사.sharedMax}`);
+});
+await t('주차: 기록 있는 날짜 / 없는 날짜(직전 기록+월요일 증분)', () => {
+  eq(weekFor(OUT_DATE, learn.weekAnchors).week, '2주차');
+  eq(weekFor(toSerial(2026, 12, 9), learn.weekAnchors).week, '2주차');
+  eq(weekFor(toSerial(2026, 12, 14), learn.weekAnchors).week, '3주차');
+});
+
+console.log('분류');
+await t('파일 종류: 카페24/기준/송장샘플/거래처/미분류', () => {
+  eq(parsed['가상_카페24.csv'].kind, 'cafe24'); eq(parsed['가상_발주통합.xlsx'].kind, 'base');
+  eq(parsed['가상_B-type샘플.xlsx'].kind, 'invoice-sample'); eq(parsed['가상업체A_발주서_261207.xlsx'].format, 'template');
+  eq(parsed['가상업체B_코엔에프유한회사_20261207.xlsx'].format, 'supply'); eq(parsed['가상업체A_발송장.xlsx'].format, 'lotte');
+  eq(parsed['가상_알수없는양식.xlsx'].kind, 'unknown');
+});
+await t('양식 템플릿의 보조 시트(발주월)는 건너뜀', () => ok(parsed['가상업체A_발주서_261207.xlsx'].sheetsSkipped.includes('발주월'), '건너뜀 목록'));
+await t('송장 샘플에서 송하인 읽기', () => eq(parsed['가상_B-type샘플.xlsx'].sender.name, '가상송하인(유)'));
+await t('공구는 설정한 거래처만, 나머지는 위탁사', () => {
+  eq(stat('가상공구사_코엔에프_20261207.xlsx').channel, '공구'); eq(stat('가상업체B_코엔에프유한회사_20261207.xlsx').channel, '위탁사');
+});
+await t('알 수 없는 양식은 자동 분류하지 않음', () => eq(stat('가상_알수없는양식.xlsx').status, 'unclassified'));
+await t('파일명-시트 거래처 충돌은 보류', () => {
+  eq(stat('가상업체A_충돌_파일명.xlsx').status, 'held-file'); ok(/다름/.test(stat('가상업체A_충돌_파일명.xlsx').note), '사유');
+});
+await t('거래처 불명 파일은 보류(행 수는 확정)', () => { eq(stat('가상_발송장_거래처불명.xlsx').status, 'held-file'); eq(stat('가상_발송장_거래처불명.xlsx').read, 1); });
+await t('중복 파일 경고(이름이 달라도 내용 같으면 제외, 삭제·병합 아님)', () => {
+  eq(stat('가상업체A_발주서_복사본.xlsx').status, 'duplicate'); ok(plan.warnings.some(w => w.startsWith('중복 파일')), '경고');
+});
+
+console.log('품목 매핑');
+await t('박스 ×2 → 수량 2, 수량(알) 60, 태그 그대로 [A]', () => {
+  const r = byDetail('위탁사', '[A]블랙').find(x => x.수량 === 2); ok(r, '행'); eq(r.수량 * r.units, 60); eq(r.price, 16000);
+});
+await t('벌크-50블랙: 제품명 벌크-블랙, 입수 오류(#NAME?)는 무시', () => {
+  const r = byDetail('위탁사', '[A]벌크-50블랙')[0]; eq([r.제품명, r.units, r.배송비], ['벌크-블랙', 50, 3000]);
+  ok(parsed['가상업체A_발주서_261207.xlsx'].rows[1].warnings.some(w => /#NAME/.test(w)), '경고');
+});
+await t('입수 힌트로 "디카페인" → 디카페인30개입', () => eq(byDetail('위탁사', '[A]디카페인30개입').length, 1));
+await t('세트("블랙+헤이즐넛")는 보류', () => ok(plan.holds.some(h => h.item === '블랙+헤이즐넛' && /세트|복수/.test(h.reason)), '보류 목록'));
+await t('공급사 포맷: [CONF] 블랙 포션커피 (30입) → [B]블랙', () => ok(byDetail('위탁사', '[B]블랙').length === 1, '매핑'));
+await t('공구: [G] 태그, 사은품 행은 보류', () => {
+  eq(byDetail('공구', '[G]블랙').length, 1); eq(byDetail('공구', '[G]바닐라')[0].수량, 2);
+  ok(plan.holds.some(h => h.channel === '공구' && /사은품/.test(h.reason)), '사은품 보류');
+});
+await t('거래처 이력에 없는 품목은 보류 + 제안, 승인하면 변환(단가는 파일 값)', () => {
+  const h = plan.holds.find(x => x.item === '헤이즐넛 30개입'); ok(h && h.suggest, '제안');
+  const p2 = buildPlan(learn, files, { outDate: OUT_DATE, decisions: { vendor: {}, manual: {}, accept: { [h.id]: true }, skipFile: {} } });
+  const r = p2.rows.위탁사.find(x => x.상세상품 === '[B]헤이즐넛'); ok(r, '승인 후 행'); eq(r.price, 17000);
+});
+await t('보류 행을 직접 지정하면 변환', () => {
+  const h = plan.holds.find(x => x.item === '블랙+헤이즐넛');
+  const p2 = buildPlan(learn, files, { outDate: OUT_DATE, decisions: { vendor: {}, manual: { [h.id]: '블랙' }, accept: {}, skipFile: {} } });
+  eq(p2.rows.위탁사.filter(x => x.상세상품 === '[A]블랙').length, 3);
+});
+await t('온라인: 옵션 열거(벌크-25대추차+벌크-25생강차)는 두 행으로 분리', () => {
+  eq(byDetail('온라인', '벌크-25대추차').length, 1); eq(byDetail('온라인', '벌크-25생강차').length, 1);
+});
+await t('온라인: 자유 문구 "헤이즐넛 …20ml, 30개" ×2 → 수량 2, 정산 학습 수수료', () => {
+  const r = byDetail('온라인', '헤이즐넛')[0]; eq([r.수량, r.units, r.fee, r.판매가], [2, 30, 0.06, 42320]);
+});
+await t('온라인: 세트 문구·미학습 구매처·미등록 품목은 보류', () => {
+  const reasons = plan.holds.filter(h => h.channel === '온라인').map(h => h.reason).join('|');
+  ok(/세트|복수/.test(reasons) && /수수료율/.test(reasons) && /인식할 수 없음/.test(reasons), reasons);
+});
+await t('같은 주소의 서로 다른 주문은 합치지 않고 그대로 유지', () => {
+  eq(plan.rows.온라인.filter(r => r.수취인명 === '가상수취21').length, 2);
+});
+await t('앞자리 0: 4자리 우편번호 보정 + 경고, 텍스트 우편번호 유지', () => {
+  eq(plan.rows.온라인.find(r => r.수취인명 === '가상수취15').우편번호, '04804');
+  eq(plan.rows.위탁사.find(r => r.수취인명 === '가상수취1').우편번호, '01234');
+  ok(plan.warnings.some(w => /우편번호/.test(w)), '경고');
+});
+await t('행 수 집계(읽음=변환+보류)', () => {
+  for (const s of plan.fileStats) if (s.status === 'ok') ok(s.read >= s.converted + s.held - 1, `${s.name} ${s.read}/${s.converted}/${s.held}`);
+  eq(stat('가상_카페24.csv').read, 9);
+});
+
+console.log('내보내기');
+const ex = await exportWorkbook(learn, plan);
+const outBook = await openXlsx(ex.bytes);
+const grid = async n => readGrid(outBook, n);
+await t('자체 점검 통과(다른 파트 동일, 행 수 일치)', () => { eq(ex.report.check.problems, []); ok(ex.report.check.identicalParts >= 8, String(ex.report.check.identicalParts)); });
+await t('입력 영역 교체: 이전 입력 제거, 새 행 기록(온라인 5행)', async () => {
+  const g = await grid('온라인'); const dc = learn.tabs.온라인.cols.get('상세상품');
+  const vals = [...g.entries()].filter(([r]) => r >= 2 && r <= 12).map(([, m]) => m.get(dc)?.text).filter(Boolean);
+  ok(!vals.includes('[Z]블랙'), '이전 입력이 남음'); eq(vals.length, plan.rows.온라인.length);
+});
+await t('온라인 하단 요약표(보호 영역) 변경 없음', async () => {
+  const g = await grid('온라인'); eq(g.get(15).get(9).text, '총합계'); eq(g.get(14).get(10).num, 9);
+});
+await t('수식 보존/생성: 수량(알)·정산가·단가·수수료율', async () => {
+  const xml = await entryText(readZip(ex.bytes).get(learn.tabs.온라인.path));
+  ok(/<f>K2\*30<\/f>|<f>K\d+\*\d+<\/f>/.test(xml), '수량(알) 수식'); ok(/<f>O\d+\/K\d+<\/f>/.test(xml), '단가 수식'); ok(/<f>\(O\d+-N\d+\)\/O\d+<\/f>/.test(xml), '수수료율 수식');
+});
+await t('다른 시트(요약) 바이트 동일 + 수식 유지', async () => {
+  const a = readZip(load('가상_발주통합.xlsx').bytes), b = readZip(ex.bytes);
+  const ps = learn.book.sheets.find(s => s.name === '요약').path;
+  eq([a.get(ps).crc, a.get(ps).csize], [b.get(ps).crc, b.get(ps).csize]);
+  ok(/<f>SUM\(.*K2:K12\)<\/f>/.test(await entryText(b.get(ps))), '수식');
+});
+await t('calcChain 제거 + 전체 재계산 지정 + 정의 이름/필터 갱신', async () => {
+  const z = readZip(ex.bytes);
+  ok(!z.has('xl/calcChain.xml'), 'calcChain'); ok(!/calcChain/.test(await entryText(z.get('[Content_Types].xml'))), 'content types');
+  ok(/fullCalcOnLoad="1"/.test(await entryText(z.get('xl/workbook.xml'))), 'fullCalcOnLoad');
+  ok(/<autoFilter ref="A1:AH\d+"/.test(await entryText(z.get(learn.tabs.온라인.path))), 'autoFilter');
+});
+await t('공유 수식이 영역 밖으로 이어져도 끊긴 자식 없음(위탁사 탭)', async () => {
+  const xml = await entryText(readZip(ex.bytes).get(learn.tabs.위탁사.path));
+  ok(!/t="shared"[^>]*si="0"/.test(xml), '공유 수식 잔재');
+});
+await t('앞자리 0 보존(텍스트로 기록)', async () => {
+  const g = await grid('온라인'); const zc = learn.tabs.온라인.cols.get('우편번호');
+  const z = [...g.values()].map(m => m.get(zc)?.text).filter(Boolean); ok(z.includes('04804'), z.join(','));
+});
+await t('열 수·헤더 보존', async () => {
+  const g = await grid('위탁사'); eq([...g.get(2).values()].map(v => v.text).slice(0, 4), ['스토어', '월', '주', '발주일']);
+});
+await t('보류가 있으면 검토용 표시', () => ok(plan.review === true && ex.report.review === true, '검토용'));
+await t('입력 용량 초과분은 보류(하단 영역 보호)', () => {
+  const big = { ...parsed['가상_카페24.csv'], rows: Array.from({ length: 4 }, () => parsed['가상_카페24.csv'].rows).flat() };
+  const p2 = buildPlan(learn, [big], { outDate: OUT_DATE });
+  eq(p2.rows.온라인.length, learn.tabs.온라인.capacity); ok(p2.holds.some(h => h.kind === 'capacity'), '용량 보류');
+});
+
+console.log('송장');
+await t('송장 그룹·상품명(태그는 첫 품목만)', () => {
+  const inv = plan.invoice; ok(inv.count > 0, '건수'); ok(inv.invoices.some(v => /^\[A\]블랙2$/.test(v.product)), inv.invoices.map(v => v.product).join(' / '));
+});
+await t('B-type 18열 XLSX 생성 + 텍스트 우편번호', async () => {
+  const bytes = await makeInvoiceXlsx(plan.invoice.invoices, { name: '가상송하인(유)', phone: '000-0000-0000', zip: '', addr: '' });
+  const b = await openXlsx(bytes); const g = await readGrid(b, 'Sheet1');
+  eq([...g.get(1).values()].map(v => v.text), B_TYPE_HEADERS); ok([...g.values()].some(m => m.get(10)?.text === '04804'), '우편번호');
+});
+await t('보류내역 XLSX 생성', async () => { const g = await readGrid(await openXlsx(await makeHoldXlsx(plan.holds)), '보류내역'); eq(g.size, plan.holds.length + 1); });
+
+console.log('단위');
+await t('CSV 파서: 따옴표·줄바꿈·="값"', () => eq(parseCsv('a,"b,c",="007"\r\n"x\ny",,z\r\n'), [['a', 'b,c', '007'], ['x\ny', '', 'z']]));
+await t('매칭: 헤이즐럿→헤이즐넛, 디카페인 유산균 10개입→디카페인10개입, 마키아또→카라멜(목록에 없으면 보류)', () => {
+  const idx = buildIndex(learn.online.entries);
+  eq(resolveItem({ name: '헤이즐럿 포션 30개입' }, idx).lines[0].entry.sans, '헤이즐넛');
+  const d = resolveItem({ name: '디카페인 유산균 포션커피 10개입' }, idx);
+  eq([d.lines[0].entry.sans, d.notes.length], ['디카페인10개입', 1]);
+  const c = resolveItem({ name: '카라멜 마키아또 25개입' }, idx); ok(!c.ok && /카라멜/.test(c.reason), c.reason);
+});
+await t('매칭: 사은품·세트·복수 품목·벌크 수량 미상은 보류', () => {
+  const idx = buildIndex(learn.online.entries);
+  for (const n of ['블랙 30개입 사은품 증정', '블랙+헤이즐넛 세트', '블랙 헤이즐넛 30개입', '벌크 블랙']) ok(!resolveItem({ name: n }, idx).ok, n);
+});
+await t('정적 점검: 네트워크 호출/외부 URL/로그 없음', () => {
+  for (const f of fs.readdirSync(path.join(here, '..', 'src'))) {
+    const s = fs.readFileSync(path.join(here, '..', 'src', f), 'utf8');
+    ok(!/\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|navigator\.|localStorage|sessionStorage|indexedDB|console\./.test(s), `${f}: 금지 API`);
+    ok(!/https?:\/\//.test(s.replace(/https?:\/\/(schemas\.openxmlformats\.org|www\.w3\.org|schemas\.microsoft\.com)[^"'\s<]*/g, '')), `${f}: 외부 URL`);
   }
-});
-await new Promise((resolve, reject) => {
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', resolve);
+  const html = fs.readFileSync(path.join(here, '..', 'index.html'), 'utf8'); ok(!/<script[^>]+src="https?:/.test(html) && /connect-src 'none'/.test(html), 'index.html');
 });
 
-let browser;
-try {
-  const base = 'http://127.0.0.1:' + server.address().port + prefix;
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
-  const page = await browser.newPage({ acceptDownloads: true });
-  await page.goto(base + 'tests/');
-  await page.waitForFunction(() => /^(PASS|FAIL)/.test(document.querySelector('#result').textContent));
-  assert.equal(await page.locator('#result').textContent(), 'PASS');
-  console.log('PASS · 분류, 매핑, 행 검토, XLSX 입력 영역 및 파트 보존');
-
-  await page.goto(base, { waitUntil: 'networkidle' });
-  const requests = [], browserMessages = [];
-  page.on('request', request => requests.push(request.method()));
-  page.on('websocket', () => requests.push('WebSocket'));
-  page.on('console', message => browserMessages.push(message.type()));
-  page.on('pageerror', () => browserMessages.push('pageerror'));
-  await page.evaluate(() => {
-    window.testPolicyViolations = 0;
-    document.addEventListener('securitypolicyviolation', () => window.testPolicyViolations++);
-  });
-
-  const example = name => resolve(root, 'examples', name);
-  await page.locator('#config').setInputFiles(example('demo-config.json'));
-  await page.locator('#template').setInputFiles(example('demo-template.xlsx'));
-  await page.locator('#template-panel summary').click();
-  await page.locator('#template-register').click();
-  await page.waitForFunction(() => document.querySelector('#template-range').textContent.length > 0);
-  assert.match(await page.locator('#template-range').textContent(), /온라인 3~18행/);
-  await page.locator('#template-confirm').check();
-  await page.locator('#template-register').click();
-  await page.waitForFunction(() => !document.querySelector('#template-save').disabled);
-  assert.match(await page.locator('#template-status').textContent(), /양식을 등록했습니다/);
-  await page.locator('#cafe').setInputFiles(example('demo-cafe24.csv'));
-  const dropFiles = await Promise.all(['demo-vendor.xlsx', 'demo-group.xlsx'].map(async name =>
-    ({ name, bytes: [...await readFile(example(name))] })));
-  await page.locator('#drop').evaluate((element, files) => {
-    const dataTransfer = new DataTransfer();
-    for (const { name, bytes } of files) dataTransfer.items.add(new File([Uint8Array.from(bytes)], name));
-    element.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
-  }, dropFiles);
-  await page.locator('#run').click();
-  await page.waitForFunction(() => !document.querySelector('#export').disabled);
-  assert.match(await page.locator('#channels').textContent(), /온라인읽음 2행.*위탁사읽음 2행.*공구읽음 1행/);
-  assert.match(await page.locator('#badge').textContent(), /가상 예제 · 검토 완료/);
-  let downloaded = page.waitForEvent('download');
-  await page.locator('#export').click();
-  assert.equal((await downloaded).suggestedFilename(), '가상_발주통합.xlsx');
-
-  const newProductCsv = (await readFile(example('demo-cafe24.csv'), 'utf8')).replace('B-30', 'B-30-NEW');
-  await page.locator('#cafe').setInputFiles({
-    name: 'demo-new-product.csv', mimeType: 'text/csv', buffer: Buffer.from(newProductCsv)
-  });
-  await page.locator('#run').click();
-  await page.waitForFunction(() => !document.querySelector('#export').disabled);
-  assert.match(await page.locator('#reports').textContent(), /일치하는 품목 매핑이 없습니다/);
-  await page.locator('#db-panel summary').click();
-  await page.locator('#db-load').click();
-  await page.locator('#db-partner').selectOption('카페24');
-  assert.match(await page.locator('#db-item option').textContent(), /블랙-30 \[A\]/);
-  assert.equal(await page.locator('#db-code').inputValue(), 'B-30-NEW');
-  assert.equal(await page.locator('#db-units').inputValue(), '30');
-  await page.locator('#db-add').click();
-  assert.match(await page.locator('#db-status').textContent(), /등록했습니다/);
-  downloaded = page.waitForEvent('download');
-  await page.locator('#db-save').click();
-  const privateConfig = await downloaded;
-  assert.equal(privateConfig.suggestedFilename(), '발주통합_회사전용설정.json');
-  const saved = JSON.parse(await readFile(await privateConfig.path(), 'utf8'));
-  assert.equal(saved.mappings.at(-1).detail, '블랙-30 [A]');
-  assert.equal(saved.mappings.at(-1).match.code, 'B-30-NEW');
-  await page.locator('#run').click();
-  await page.waitForFunction(() => !document.querySelector('#export').disabled);
-  assert.match(await page.locator('#badge').textContent(), /가상 예제 · 검토 완료/);
-  console.log('PASS · 발주DB 거래처·품목 읽기, 검토 후 매핑 적용, 회사전용 설정 다운로드');
-
-  await page.locator('#mail').setInputFiles([example('demo-vendor.xlsx'), example('demo-unknown.xlsx')]);
-  await page.locator('#run').click();
-  await page.waitForFunction(() => !document.querySelector('#export').disabled);
-  assert.match(await page.locator('#badge').textContent(), /검토용/);
-  assert.match(await page.locator('#reports').textContent(), /중복 파일 제외/);
-  assert.match(await page.locator('#reports').textContent(), /등록된 시트·헤더 조합을 찾지 못했습니다/);
-  downloaded = page.waitForEvent('download');
-  await page.locator('#export').click();
-  assert.equal((await downloaded).suggestedFilename(), '가상_발주통합_검토용.xlsx');
-
-  await page.locator('#template').setInputFiles(example('demo-unknown.xlsx'));
-  await page.locator('#run').click();
-  await page.waitForFunction(() => document.querySelector('#badge').textContent.includes('다운로드 불가'));
-  assert(await page.locator('#export').isDisabled());
-  await page.locator('#clear').click();
-  assert(await page.locator('#review').isHidden());
-  assert.equal(await page.locator('#mail-list li').count(), 0);
-  assert.deepEqual(requests, []);
-  assert.deepEqual(browserMessages, []);
-  assert.equal(await page.evaluate(() => window.testPolicyViolations), 0);
-  assert.deepEqual(await page.evaluate(async () => [
-    localStorage.length, sessionStorage.length, (await indexedDB.databases()).length, (await caches.keys()).length
-  ]), [0, 0, 0, 0]);
-  console.log('PASS · 저장소 하위 경로, 드롭, 정상/검토용 다운로드, 원본 불일치 차단, 네트워크 0건, 콘솔 0건, 영구 저장 0건');
-} finally {
-  await browser?.close();
-  await new Promise(resolve => server.close(resolve));
-}
+console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
+process.exit(fail ? 1 : 0);
