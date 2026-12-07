@@ -190,9 +190,16 @@ export async function verifyBundle({ learn, plan, files, bytes, opt = {} }) {
   plan.fileStats.forEach((st, i) => { if (st.status === 'duplicate') return; const f = files[i]; if (f?.kind !== 'cafe24') return;
     for (const r of f.rows || []) if (r.orderNo) { const k = `${f.name}|${r.orderNo}`; (ordRows.get(k) || ordRows.set(k, []).get(k)).push(r); } });
   const orderSum = new Map();
+  let evRows = 0, evPaid = 0, evSale = 0; const evOrders = new Set();
   for (const [id, list] of onlineGroups) {
     const src = list[0].src; if (!src) continue;
     const fileName = list[0].r._src.file;
+    if (list.some(x => x.r._event)) {
+      evRows += list.length; evPaid += list.reduce((a, x) => a + (x.r._event?.paidSale ?? 0), 0); evSale += list.reduce((a, x) => a + (x.o.num.판매가 ?? 0), 0);
+      if (list.some(x => x.r._event && !(x.o.num.판매가 > 0 && Math.abs(x.o.num.판매가 - x.r._event.unit * x.r.수량) < 1))) add(c5, 'fail', `${fileName} ${list[0].r._src.row}행: 행사가 ${list[0].r._event.unit} × 수량 ≠ 발주통합 판매가`, list[0].loc);
+      const ok3 = src?.orderNo ? `${fileName}|${src.orderNo}` : null; if (ok3) evOrders.add(ok3);
+      continue;
+    }
     const sib = src.orderNo ? ordRows.get(`${fileName}|${src.orderNo}`) : null;
     const multi = sib && sib.length > 1 && new Set(sib.map(r => r.pay)).size === 1 && src.pay > 0 && sib.every(r => r.gross > 0);
     const sum = list.reduce((a, x) => a + (x.o.num.판매가 ?? 0), 0);
@@ -207,7 +214,9 @@ export async function verifyBundle({ learn, plan, files, bytes, opt = {} }) {
     if (sale == null) continue;
     if (Math.abs(sum - sale) > list.length) add(c5, 'fail', `${list[0].r._src.file} ${list[0].r._src.row}행: 원본 총 실결제금액 ${sale} ≠ 발주통합 판매가 합 ${sum}`, list[0].loc);
   }
+  if (evRows) add(c5, 'info', `사용자 입력 행사가 적용 ${evRows}행: 카페24 실결제 기준 ${evPaid.toLocaleString('ko-KR')}원 → 행사가 기준 ${evSale.toLocaleString('ko-KR')}원(근거는 사용자 입력, 대조 대상 아님)`);
   for (const [k, sum] of orderSum) {
+    if (evOrders.has(k)) continue;
     const sib = ordRows.get(k);
     if (Math.abs(sum - sib[0].pay) > sib.length + 1) add(c5, 'fail', `${k.split('|')[0]} 주문 ${k.split('|')[1]}: 품목별 판매가 합 ${sum} ≠ 주문 결제액 ${sib[0].pay}`, { file: k.split('|')[0], fix: STEP.convert });
   }

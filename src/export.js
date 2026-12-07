@@ -20,6 +20,7 @@ function rowSpec(tab, ch, row, r) {
   const N = (name, v) => { if (C(name) && v != null && !Number.isNaN(v)) spec.set(C(name), { k: 'n', v }); };
   const F = (name, formula, v) => { if (C(name)) spec.set(C(name), { k: 'f', formula, v }); };
   S('스토어', ch); S('월', row.월); S('주', row.주); N('발주일', row.발주일); N('주문일', row.주문일); S('유,무상', row['유,무상']);
+  S('행사', row.행사);
   S('구매처', row.구매처); S('상세구매처', row.상세구매처); S('제품명', row.제품명); S('상세상품', row.상세상품);
   N('수량', row.수량);
   const K = `${L('수량')}${r}`, O = `${L('판매가')}${r}`, Nn = `${L('정산가')}${r}`;
