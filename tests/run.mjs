@@ -267,5 +267,23 @@ await t('다품목 주문: 주문 단위 결제액을 품목에 중복 반영하
   eq(solo.판매가, 24900);
 });
 
+await t('다품목 주문 배분 가중치: 발주DB 개당 판매가 이력(최빈값) 비율, 이력이 없으면 상품구매금액 비율', async () => {
+  const src = parsed['가상_카페24.csv'];
+  const a = src.rows.find(r => r.name === '유자차');
+  const b = src.rows.find(r => r.name === '벌크-100블랙' && r.route === a.route);
+  const ea = { key: '유자차' }, eb = { key: '벌크-100블랙' };
+  ok(a && b && learn.online.entries.has('벌크-100블랙'), '예제 품목 학습 확인');
+  const ents = null; void ents;
+  const mk = (r, no, gross) => ({ ...r, orderNo: 'V-W', itemNo: no, pay: 40000, gross, qty: 1 });
+  const rows = [mk(a, 'V-W-01', 10000), mk(b, 'V-W-02', 10000)]; // 구매금액은 같지만 이력 판매가는 1:3
+  const L2 = { ...learn, online: { ...learn.online, unitSales: new Map([[`${a.route}|${ea.key}`, 10000], [`${b.route}|${eb.key}`, 30000]]) } };
+  const p = buildPlan(L2, [{ ...src, rows }], { outDate: OUT_DATE });
+  const got = p.rows.온라인.filter(r => r.주문고유번호 === 'V-W');
+  eq(got.map(r => r.판매가).sort((x, y) => x - y), [10000, 30000]);
+  ok(got.every(r => r._notes.some(n => /개당 판매가 이력 비율/.test(n))), '배분 기준 기록');
+  const p0 = buildPlan({ ...learn, online: { ...learn.online, unitSales: new Map() } }, [{ ...src, rows }], { outDate: OUT_DATE });
+  eq(p0.rows.온라인.filter(r => r.주문고유번호 === 'V-W').map(r => r.판매가), [20000, 20000]);
+});
+
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
 process.exit(fail ? 1 : 0);

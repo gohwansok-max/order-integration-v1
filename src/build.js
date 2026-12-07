@@ -119,28 +119,43 @@ export function buildPlan(learn, files, opt) {
   }
 
   // 카페24 '총 실결제금액'은 주문 단위 값이라 다품목 주문에서는 모든 품목 행에 같은 값이 반복된다.
-  // 같은 주문번호 행이 2개 이상이면 상품구매금액 비율로 배분한다(품목 합계 = 주문 결제액).
-  function orderShares(rows) {
+  // 같은 주문번호 행이 2개 이상이면 주문 결제액을 품목에 나눠 담는다(품목 합 = 주문 결제액).
+  // 가중치: 발주DB의 '구매처·품목별 개당 판매가' 이력 최빈값 × 수량(수작업 정산과 같은 기준). 이력이 없는 품목이 있으면 상품구매금액 비율.
+  function orderShares(f, rows) {
     const g = new Map();
     for (const r of rows) if (r.orderNo) (g.get(r.orderNo) || g.set(r.orderNo, []).get(r.orderNo)).push(r);
-    const share = new Map();
+    const share = new Map(), basis = new Map();
+    const histWeight = r => {
+      const res = resolve(f, r, idx.online, null, `${f.hash.slice(0, 8)}::${r.src.row}`);
+      if (!res.ok) return null;
+      let w = 0;
+      for (const l of res.lines) {
+        const u = learn.online.unitSales.get(`${r.route}|${l.entry.key}`);
+        if (!(u > 0)) return null;
+        w += u * r.qty * l.mult;
+      }
+      return w;
+    };
     for (const list of g.values()) {
       if (list.length < 2) continue;
       const pay = list[0].pay;
-      const gsum = list.reduce((x, r) => x + (r.gross > 0 ? r.gross : 0), 0);
-      if (new Set(list.map(r => r.pay)).size !== 1 || !(pay > 0) || !(gsum > 0) || list.some(r => !(r.gross > 0))) continue;
+      if (new Set(list.map(r => r.pay)).size !== 1 || !(pay > 0)) continue;
+      let w = list.map(histWeight), how = '개당 판매가 이력';
+      if (w.some(x => !(x > 0))) { w = list.map(r => r.gross); how = '상품구매금액'; }
+      if (w.some(x => !(x > 0))) continue;
+      const wsum = w.reduce((x, y) => x + y, 0);
       let used = 0;
       list.forEach((r, i) => {
-        const v = i === list.length - 1 ? pay - used : Math.round(pay * r.gross / gsum);
-        used += v; share.set(r, v);
+        const v = i === list.length - 1 ? pay - used : Math.round(pay * w[i] / wsum);
+        used += v; share.set(r, v); basis.set(r, how);
       });
     }
-    return share;
+    return { share, basis };
   }
 
   function doCafe24(f, st) {
     const fees = learn.online.fees;
-    const shares = orderShares(f.rows);
+    const { share: shares, basis: shareBasis } = orderShares(f, f.rows);
     for (const r of f.rows) {
       const holdId = `${f.hash.slice(0, 8)}::${r.src.row}`;
       noteOrder(r.orderNo && r.itemNo ? r.itemNo : null, f);
@@ -163,7 +178,7 @@ export function buildPlan(learn, files, opt) {
           판매가: sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale), fee,
           구매자명: r.buyer, 구매자연락처: r.buyerPhone, 수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr,
           배송메세지: r.memo, 택배사: SETTINGS.defaultCourier, 주문고유번호: r.orderNo, 품목번호: r.itemNo,
-          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 상품구매금액 비율로 배분`] : [])],
+          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 ${shareBasis.get(r)} 비율로 배분`] : [])],
           _orig: { name: r.name, option: r.option, qty: r.qty, sale, orderPay: r.pay, split: shares.has(r) }, _mult: l.mult,
         };
       });

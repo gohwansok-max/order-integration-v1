@@ -102,7 +102,7 @@ export async function learnWorkbook(u8, progress = () => {}) {
 
   progress('learn', `발주DB ${recs.length.toLocaleString()}행에서 거래처·품목·단가 학습`);
   const vendors = new Map();   // normVendor → vendor info
-  const online = { entries: new Map(), fees: new Map(), courier: null };
+  const online = { entries: new Map(), fees: new Map(), unitSales: new Map(), courier: null };
   const productBySans = new Map();
   const weekAnchors = new Map();
   const ensureEntry = (map, detail) => {
@@ -129,6 +129,10 @@ export async function learnWorkbook(u8, progress = () => {}) {
     if (x.product) entry.products.push(x.product);
     if (x.qty > 0 && x.pcs > 0) entry.units.push(Math.round(x.pcs / x.qty));
     if (x.qty > 0 && x.settle > 0) entry.prices.push(Math.round(x.settle / x.qty));
+    if (x.store === '온라인' && x.vendor && x.qty > 0 && x.sale > 0) {
+      const uk = `${x.vendor}|${squash(stripTag(x.detail))}`;
+      (online.unitSales.get(uk) ?? online.unitSales.set(uk, []).get(uk)).push(Math.round(x.sale / x.qty));
+    }
     if (x.store === '온라인' && x.vendor && x.sale > 0 && x.settle > 0) {
       (online.fees.get(x.vendor) ?? online.fees.set(x.vendor, []).get(x.vendor)).push(Math.round((1 - x.settle / x.sale) * 1000) / 1000);
     }
@@ -156,6 +160,8 @@ export async function learnWorkbook(u8, progress = () => {}) {
   const feeRates = new Map();
   for (const [k, arr] of online.fees) feeRates.set(k, mode(arr.slice(-200)).value);
   online.fees = feeRates;
+  // 구매처·품목별 '개당 판매가' 이력 최빈값(최근 40건). 다품목 주문의 결제액 배분 가중치로만 쓴다.
+  for (const [k, arr] of online.unitSales) online.unitSales.set(k, mode(arr.slice(-40)).value);
   const vendorList = new Map();
   for (const [k, v] of vendors) {
     const store = mode(v.stores).value;
