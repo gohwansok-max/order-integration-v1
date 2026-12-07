@@ -1,4 +1,5 @@
 // 파싱된 파일 + 학습 결과 → 탭별 입력 행, 보류, 경고, 집계, 송장 그룹.
+import { MAX_EXTEND } from './extend.js';
 import { squash, fromSerial, mode } from './util.js';
 import { buildIndex, resolveItem } from './match.js';
 import { identifyVendor, channelOf } from './parse.js';
@@ -39,7 +40,7 @@ const dateSerial = s => (s == null ? null : Math.floor(s));
 export function buildPlan(learn, files, opt) {
   const idx = prepareLearn(learn);
   const dec = opt.decisions || { vendor: {}, manual: {}, accept: {}, skipFile: {} };
-  const out = { rows: { 온라인: [], 위탁사: [], 공구: [] }, holds: [], warnings: [], fileStats: [], seenHash: new Map(), orderSeen: new Map() };
+  const out = { rows: { 온라인: [], 위탁사: [], 공구: [] }, holds: [], excluded: [], warnings: [], fileStats: [], seenHash: new Map(), orderSeen: new Map() };
   const wk = opt.week || weekFor(opt.outDate, learn.weekAnchors);
   out.week = wk;
   const outYmd = fromSerial(opt.outDate);
@@ -54,7 +55,14 @@ export function buildPlan(learn, files, opt) {
     if (f.kind === 'error' || f.kind === 'unknown') { st.status = 'unclassified'; st.note = f.reason || '분류 불가'; st.read = null; continue; }
     if (out.seenHash.has(f.hash)) { st.status = 'duplicate'; st.note = `내용이 같은 파일(${out.seenHash.get(f.hash)})이 이미 있어 집계에서 제외`; out.warnings.push(`중복 파일: ${f.name} = ${out.seenHash.get(f.hash)}`); continue; }
     out.seenHash.set(f.hash, f.name);
-    if (dec.skipFile?.[f.hash]) { st.status = 'skipped'; st.note = '사용자가 제외함'; continue; }
+    if (dec.skipFile?.[f.hash]) {
+      // 제외는 사유를 남겨야 추적된다(사유 없으면 최종 검증에서 실패 처리)
+      const why = typeof dec.skipFile[f.hash] === 'string' ? dec.skipFile[f.hash].trim() : '';
+      st.status = 'skipped'; st.skipReason = why; st.note = `사용자가 제외함${why ? ` — 사유: ${why}` : ' — 사유 미기재'}`;
+      st.excluded = f.rows?.length ?? 0;
+      for (const r of f.rows || []) out.excluded.push({ id: `${f.hash.slice(0, 8)}:${r.src.sheet ?? ''}:${r.src.row}`, file: f.name, src: r.src, channel: null, item: r.name, option: r.option, qty: r.qty, reason: why, holdReason: '파일 제외' });
+      continue;
+    }
     for (const w of f.warnings) out.warnings.push(`${f.name}: ${w}`);
 
     if (f.kind === 'cafe24') { st.channel = '온라인'; doCafe24(f, st); continue; }
@@ -74,13 +82,19 @@ export function buildPlan(learn, files, opt) {
   }
 
   function holdFile(f, st, reason) {
-    st.held = f.rows.length;
-    for (const r of f.rows) hold({ id: `${f.hash.slice(0, 8)}:${r.src.sheet ?? ''}:${r.src.row}`, file: f.name, fileHash: f.hash, src: r.src, channel: null,
-      item: r.name, option: r.option, qty: r.qty, reason, kind: 'file' }, out.holds);
+    for (const r of f.rows) holdRow(f, st, null, r, reason, { kind: 'file' });
   }
   function holdRow(f, st, ch, r, reason, extra = {}) {
+    const id = `${f.hash.slice(0, 8)}:${r.src.sheet ?? ''}:${r.src.row}`;
+    // 사용자가 사유를 남겨 제외한 행은 보류가 아니라 '제외(사유)'로 추적한다.
+    const why = String(dec.excludeRow?.[id] ?? '').trim();
+    if (why) {
+      st.excluded = (st.excluded || 0) + 1;
+      out.excluded.push({ id, file: f.name, src: r.src, channel: ch, item: r.name, option: r.option, qty: r.qty, reason: why, holdReason: reason });
+      return null;
+    }
     st.held++;
-    return hold({ id: `${f.hash.slice(0, 8)}:${r.src.sheet ?? ''}:${r.src.row}`, file: f.name, fileHash: f.hash, src: r.src, channel: ch,
+    return hold({ id, file: f.name, fileHash: f.hash, src: r.src, channel: ch,
       item: r.name, option: r.option, qty: r.qty, reason, kind: 'row', ...extra }, out.holds);
   }
   function noteOrder(no, f) {
@@ -104,8 +118,29 @@ export function buildPlan(learn, files, opt) {
     return res;
   }
 
+  // 카페24 '총 실결제금액'은 주문 단위 값이라 다품목 주문에서는 모든 품목 행에 같은 값이 반복된다.
+  // 같은 주문번호 행이 2개 이상이면 상품구매금액 비율로 배분한다(품목 합계 = 주문 결제액).
+  function orderShares(rows) {
+    const g = new Map();
+    for (const r of rows) if (r.orderNo) (g.get(r.orderNo) || g.set(r.orderNo, []).get(r.orderNo)).push(r);
+    const share = new Map();
+    for (const list of g.values()) {
+      if (list.length < 2) continue;
+      const pay = list[0].pay;
+      const gsum = list.reduce((x, r) => x + (r.gross > 0 ? r.gross : 0), 0);
+      if (new Set(list.map(r => r.pay)).size !== 1 || !(pay > 0) || !(gsum > 0) || list.some(r => !(r.gross > 0))) continue;
+      let used = 0;
+      list.forEach((r, i) => {
+        const v = i === list.length - 1 ? pay - used : Math.round(pay * r.gross / gsum);
+        used += v; share.set(r, v);
+      });
+    }
+    return share;
+  }
+
   function doCafe24(f, st) {
     const fees = learn.online.fees;
+    const shares = orderShares(f.rows);
     for (const r of f.rows) {
       const holdId = `${f.hash.slice(0, 8)}::${r.src.row}`;
       noteOrder(r.orderNo && r.itemNo ? r.itemNo : null, f);
@@ -114,7 +149,7 @@ export function buildPlan(learn, files, opt) {
       if (!res.ok) { holdRow(f, st, '온라인', r, res.reason, { suggest: res.suggest }); continue; }
       const fee = fees.get(r.route);
       if (fee === undefined) { holdRow(f, st, '온라인', r, `수수료율을 학습하지 못한 구매처: ${r.route || '(비어 있음)'}`); continue; }
-      const sale = r.pay > 0 ? r.pay : r.gross > 0 ? r.gross : null;
+      const sale = shares.has(r) ? shares.get(r) : r.pay > 0 ? r.pay : r.gross > 0 ? r.gross : null;
       if (sale == null && r.route !== '자사몰') { holdRow(f, st, '온라인', r, '판매가(총 실결제금액)를 알 수 없음'); continue; }
       const weights = res.lines.map(l => l.entry.price || 1);
       const wsum = weights.reduce((a, b) => a + b, 0);
@@ -128,7 +163,8 @@ export function buildPlan(learn, files, opt) {
           판매가: sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale), fee,
           구매자명: r.buyer, 구매자연락처: r.buyerPhone, 수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr,
           배송메세지: r.memo, 택배사: SETTINGS.defaultCourier, 주문고유번호: r.orderNo, 품목번호: r.itemNo,
-          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings],
+          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 상품구매금액 비율로 배분`] : [])],
+          _orig: { name: r.name, option: r.option, qty: r.qty, sale, orderPay: r.pay, split: shares.has(r) }, _mult: l.mult,
         };
       });
       if (bad) { holdRow(f, st, '온라인', r, bad); continue; }
@@ -171,6 +207,7 @@ export function buildPlan(learn, files, opt) {
           수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr, 배송메세지: r.memo,
           택배사: COURIERS.includes(r.courier) ? r.courier : (vendor.courier || SETTINGS.defaultCourier), 주문고유번호: r.orderNo,
           _src: { file: f.name, row: r.src.row, sheet: r.src.sheet }, _notes: notes,
+          _orig: { name: r.name, option: r.option, qty: r.qty, priceHint: r.priceHint }, _mult: l.mult, _priceSrc: own && e.price != null ? 'db' : 'file',
         };
       });
       if (bad) { holdRow(f, st, ch, r, bad); continue; }
@@ -182,12 +219,20 @@ export function buildPlan(learn, files, opt) {
 
   // 입력 영역 용량 초과분은 보류
   for (const ch of CHANNELS) {
-    const cap = learn.tabs[ch].capacity;
+    const tab = learn.tabs[ch];
     const list = out.rows[ch];
+    const canExtend = tab.extend?.ok !== false;
+    const cap = canExtend ? tab.capacity + MAX_EXTEND : tab.capacity;
+    out.extension ??= {};
+    if (list.length > tab.capacity && canExtend && list.length <= cap) {
+      out.extension[ch] = { need: list.length - tab.capacity, from: tab.below };
+    }
     if (list.length > cap) {
+      const why = canExtend ? `확장 상한(${MAX_EXTEND}행) 초과` : `행 확장 불가: ${tab.extend.blockers.slice(0, 3).join(' / ')}`;
       const extra = list.splice(cap);
       for (const e of extra) hold({ id: `cap:${ch}:${e._src.file}:${e._src.row}`, file: e._src.file, channel: ch, src: e._src,
-        item: e.상세상품, qty: e.수량, reason: `입력 영역 용량 초과(${ch} 탭 ${cap}행) — 하단 작업 영역 보호`, kind: 'capacity' }, out.holds);
+        item: e.상세상품, qty: e.수량, reason: `입력 영역 용량 초과(${ch} 탭 ${tab.capacity}행) — ${why}. 하단 작업 영역 보호를 위해 쓰지 않음`, kind: 'capacity' }, out.holds);
+      out.extension[ch] = { blocked: true, reason: why, held: extra.length };
     }
   }
   out.stats = summarize(out, learn);
@@ -215,36 +260,89 @@ function summarize(out, learn) {
   return { perChannel, perItem: Object.values(perItem).sort((a, b) => a.channel.localeCompare(b.channel) || b.pcs - a.pcs), holdByChannel };
 }
 
-// 송장 그룹: 같은 주문번호+수령인(+주소)이면 한 건. 주문번호가 다른데 수령인·주소가 같으면 합포장 후보로만 표시.
+// ── 송장(포장) 그룹 ─────────────────────────────────────────
+// 규칙(승인된 것):
+//  · 출고 확정(보류 아님) + 롯데택배 건만 대상. 직접배송·타 택배·해제한 채널·이미 출고한 건은 이유와 함께 따로 집계.
+//  · 같은 채널에서 수취인·연락처·전체 주소가 모두 같고 같은 주문번호(있을 때)면 한 송장.
+//  · 합포장(mergeSamePerson)을 켜도 같은 채널 + 수취인 + 연락처 + 전체 주소가 모두 같을 때만 묶는다. 채널이 다르면 항상 별도.
+//  · 주문번호가 빈 행은 절대 '같은 주문'으로 보지 않는다(행마다 별도). 합포장을 켠 경우에만 수취 정보로 묶는다.
+//  · 수취인·연락처·주소가 비었거나 배송 요청이 서로 충돌하면 묶지 않고 담당자 확인 목록으로 보낸다.
+export const rowKey = r => `${r._src.file}|${r._src.sheet ?? ''}|${r._src.row}|${r.상세상품}`;
+export const itemKeyOf = detail => String(detail).replace(/^\[[^\]]+\]/, '');
+const digitsOf = s => String(s ?? '').replace(/\D/g, '');
+const personOf = r => `${squash(r.수취인명)}|${digitsOf(r['수취인 연락처'])}|${squash(r.주소)}`;
+const missingOf = r => [!squash(r.수취인명) && '수취인', !digitsOf(r['수취인 연락처']) && '연락처', !squash(r.주소) && '주소'].filter(Boolean);
+
 export function invoiceGroups(out, opt = {}) {
   const include = new Set(opt.invoiceChannels || CHANNELS);
-  const groups = new Map(), skipped = { courier: 0 };
+  const shipped = opt.shipped || new Set();
+  const ack = opt.packAck || {};
+  const excluded = { courier: {}, channelOff: 0, shipped: 0 };
+  const eligible = [];
   for (const ch of CHANNELS) {
-    if (!include.has(ch)) continue;
     for (const r of out.rows[ch]) {
-      if (r.택배사 !== '롯데택배') { skipped.courier++; continue; }
-      const person = squash(`${r.수취인명}|${r['수취인 연락처']}|${r.주소}`);
-      // 채널이 다르면 같은 수취 정보여도 항상 별도 송장
-      const key = opt.mergeSamePerson ? `${ch}|${person}` : `${ch}|${person}|${r.주문고유번호 || ''}`;
-      if (!groups.has(key)) groups.set(key, { person: `${ch}|${person}`, orderNos: new Set(), rows: [] });
-      const g = groups.get(key); g.rows.push(r); if (r.주문고유번호) g.orderNos.add(r.주문고유번호);
+      if (!include.has(ch)) { excluded.channelOff++; continue; }
+      if (shipped.has(rowKey(r))) { excluded.shipped++; continue; }
+      if (r.택배사 !== '롯데택배') { const k = r.택배사 || '(미지정)'; excluded.courier[k] = (excluded.courier[k] || 0) + 1; continue; }
+      eligible.push(r);
     }
   }
+  const skippedCourier = Object.values(excluded.courier).reduce((a, b) => a + b, 0);
+
+  // 합포장 후보 묶음의 배송 요청 충돌 검사
+  const memoSets = new Map();
+  for (const r of eligible) {
+    if (missingOf(r).length) continue;
+    const k = `${r.채널}|${personOf(r)}`;
+    if (!memoSets.has(k)) memoSets.set(k, new Set());
+    const m = squash(r.배송메세지);
+    if (m) memoSets.get(k).add(m);
+  }
+
+  const groups = new Map();
+  for (const r of eligible) {
+    const ch = r.채널, rk = rowKey(r), person = personOf(r), miss = missingOf(r);
+    const order = String(r.주문고유번호 || '').trim();
+    let key, reason = null;
+    if (miss.length) { key = `solo|${rk}`; reason = `필수 정보 없음(${miss.join('·')})`; }
+    else if (opt.mergeSamePerson) {
+      if ((memoSets.get(`${ch}|${person}`)?.size || 0) > 1) { key = `solo|${rk}`; reason = '같은 수취 정보인데 배송 요청이 서로 다름'; }
+      else key = `${ch}|${person}`;
+    } else key = `${ch}|${person}|${order || `행:${rk}`}`;
+    if (!groups.has(key)) groups.set(key, { key, ch, person: `${ch}|${person}`, blankOrder: !order, orderNos: [], rows: [], reasons: new Set() });
+    const g = groups.get(key);
+    g.rows.push(r); if (order && !g.orderNos.includes(order)) g.orderNos.push(order);
+    if (reason) g.reasons.add(reason);
+    if (order) g.blankOrder = false;
+  }
   const list = [...groups.values()];
-  const byPerson = new Map();
-  for (const g of list) byPerson.set(g.person, (byPerson.get(g.person) || 0) + 1);
-  const candidates = [...byPerson.values()].filter(n => n > 1).length;
-  const invoices = list.map(g => {
+  // 주문번호 없이 같은 수취 정보 행이 여러 송장으로 나뉜 경우(합포장 꺼짐): 자동 병합하지 않고 담당자 확인으로 안내
+  const perPerson = new Map();
+  for (const g of list) perPerson.set(g.person, (perPerson.get(g.person) || 0) + 1);
+  for (const g of list) if (g.blankOrder && !opt.mergeSamePerson && !g.reasons.size && (perPerson.get(g.person) || 0) > 1) g.reasons.add('주문번호 없음 + 같은 수취 정보 행이 여러 개(합포장 여부 확인)');
+
+  const invoices = list.map((g, i) => {
     const first = g.rows[0];
-    const parts = g.rows.map((r, i) => {
-      const bare = r.상세상품.replace(/^\[[^\]]+\]/, '');
-      const tag = (/^\[[^\]]+\]/.exec(r.상세상품) || [''])[0];
-      return `${i === 0 ? tag : ''}${bare}${r.수량}`;
+    const items = new Map();
+    for (const r of g.rows) {
+      const it = items.get(r.상세상품) || { detail: r.상세상품, qty: 0, pcs: 0 };
+      it.qty += r.수량; it.pcs += r.수량 * r.units; items.set(r.상세상품, it);
+    }
+    const parts = [...items.values()].map((it, k) => {
+      const tag = (/^\[[^\]]+\]/.exec(it.detail) || [''])[0];
+      return `${k === 0 ? tag : ''}${itemKeyOf(it.detail)}${it.qty}`;
     });
-    return { orderNo: [...g.orderNos][0] || '', recipient: first.수취인명, phone: first['수취인 연락처'], zip: first.우편번호, addr: first.주소,
-      product: parts.join(' '), memo: first.배송메세지 || '', lines: g.rows.length };
+    const memos = [...new Set(g.rows.map(r => String(r.배송메세지 || '').trim()).filter(Boolean))];
+    const confirmId = `${g.ch}:${rowKey(first)}`;
+    const reasons = [...g.reasons];
+    return { n: i + 1, id: confirmId, channel: g.ch, orderNo: g.orderNos[0] || '', orderNos: g.orderNos, recipient: first.수취인명, phone: first['수취인 연락처'], zip: first.우편번호, addr: first.주소,
+      product: parts.join(' '), memo: memos[0] || '', lines: g.rows.length, items: [...items.values()], rows: g.rows,
+      confirm: reasons, acked: reasons.length > 0 && !!ack[confirmId] };
   });
-  return { invoices, candidates, skippedCourier: skipped.courier, count: invoices.length };
+  const candidates = [...perPerson.values()].filter(n => n > 1).length;
+  const crossChannel = (() => { const m = new Map(); for (const g of list) { const k = g.person.split('|').slice(1).join('|'); (m.get(k) || m.set(k, new Set()).get(k)).add(g.ch); } return [...m.values()].filter(x => x.size > 1).length; })();
+  return { invoices, candidates, crossChannel, skippedCourier, excluded, count: invoices.length,
+    confirm: invoices.filter(v => v.confirm.length && !v.acked) };
 }
 
 export { mode };

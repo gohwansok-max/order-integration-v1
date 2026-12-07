@@ -168,10 +168,39 @@ await t('열 수·헤더 보존', async () => {
   const g = await grid('위탁사'); eq([...g.get(2).values()].map(v => v.text).slice(0, 4), ['스토어', '월', '주', '발주일']);
 });
 await t('보류가 있으면 검토용 표시', () => ok(plan.review === true && ex.report.review === true, '검토용'));
-await t('입력 용량 초과분은 보류(하단 영역 보호)', () => {
+await t('입력 용량 초과 → 행 확장: 하단 요약표를 밀어 보존하고 수식·다른 시트 참조를 함께 갱신', async () => {
   const big = { ...parsed['가상_카페24.csv'], rows: Array.from({ length: 4 }, () => parsed['가상_카페24.csv'].rows).flat() };
   const p2 = buildPlan(learn, [big], { outDate: OUT_DATE });
-  eq(p2.rows.온라인.length, learn.tabs.온라인.capacity); ok(p2.holds.some(h => h.kind === 'capacity'), '용량 보류');
+  const cap = learn.tabs.온라인.capacity;
+  ok(p2.rows.온라인.length > cap, `용량(${cap})보다 많이 변환`);
+  ok(!p2.holds.some(h => h.kind === 'capacity'), '용량 보류 없음');
+  const k = p2.rows.온라인.length - cap;
+  eq(p2.extension.온라인.need, k);
+  const e2 = await exportWorkbook(learn, p2);
+  eq(e2.report.tabs.온라인.extended, k);
+  const b2 = await openXlsx(e2.bytes);
+  const g = await readGrid(b2, '온라인');
+  const at = (r, c) => g.get(r)?.get(c)?.text ?? g.get(r)?.get(c)?.num;
+  // 요약표(원래 I13:J15)가 k행 아래로 이동, 값 보존
+  eq([at(13 + k, 9), at(14 + k, 9), String(at(14 + k, 10)), at(15 + k, 9)], ['상품명', '블랙', '9', '총합계']);
+  const xml = await b2.text(learn.tabs.온라인.path);
+  ok(new RegExp(`<c r="J${15 + k}"[^>]*><f>SUM\\(J${14 + k}:J${14 + k}\\)</f>`).test(xml), '요약표 수식 참조가 이동');
+  // 다른 시트의 참조: 영역 끝(12행)에서 끝나던 범위는 새 행까지 확장
+  const sumXml = await b2.text(b2.sheet('요약').path);
+  ok(new RegExp(`SUM\\(&apos;온라인&apos;!K2:K${12 + k}\\)|SUM\\('온라인'!K2:K${12 + k}\\)`).test(sumXml), '요약 시트 참조 확장: ' + (sumXml.match(/<f>[^<]*<\/f>/) || [''])[0]);
+  // 다른 시트·스타일 등은 그대로
+  ok(e2.report.check.problems.length === 0, e2.report.check.problems.join('/'));
+  // 영역에 쓴 행 수 확인
+  let cnt = 0; for (let r = learn.tabs.온라인.dataStart; r < learn.tabs.온라인.dataStart + p2.rows.온라인.length; r++) if (at(r, learn.tabs.온라인.cols.get('상세상품'))) cnt++;
+  eq(cnt, p2.rows.온라인.length);
+});
+await t('행 확장이 안전하지 않으면(병합 셀 등) 확장하지 않고 막힌 탭·이유를 보고', () => {
+  const blocked = { ...learn, tabs: { ...learn.tabs, 온라인: { ...learn.tabs.온라인, extend: { ok: false, blockers: ["'온라인' 탭의 병합 셀 A20:C20"], refs: {} } } } };
+  const big = { ...parsed['가상_카페24.csv'], rows: Array.from({ length: 4 }, () => parsed['가상_카페24.csv'].rows).flat() };
+  const p2 = buildPlan(blocked, [big], { outDate: OUT_DATE });
+  eq(p2.rows.온라인.length, learn.tabs.온라인.capacity);
+  ok(p2.holds.some(h => h.kind === 'capacity' && /행 확장 불가: .*병합 셀/.test(h.reason)), '사유 포함 보류');
+  ok(p2.extension.온라인.blocked && p2.review, '막힘 보고 + 검토용');
 });
 
 console.log('송장');
@@ -181,7 +210,8 @@ await t('분류 불가·거래처 미확정 파일이 있으면 빠진 파일 �
   eq([clean.unread.length, clean.holds.length, clean.review], [0, 0, false]);
 });
 await t('합포장을 켜도 다른 채널은 별도 송장(같은 수취 정보)', () => {
-  const mk = (ch, tag) => ({ 채널: ch, 상세상품: `${tag}블랙`, 수량: 1, 수취인명: '가상', '수취인 연락처': '010-0', 주소: '가상주소', 우편번호: '12345', 택배사: '롯데택배', 주문고유번호: ch, 배송메세지: '' });
+  let seq = 0;
+  const mk = (ch, tag) => ({ units: 30, _src: { file: 'f.xlsx', row: ++seq }, 채널: ch, 상세상품: `${tag}블랙`, 수량: 1, 수취인명: '가상', '수취인 연락처': '010-0', 주소: '가상주소', 우편번호: '12345', 택배사: '롯데택배', 주문고유번호: ch, 배송메세지: '' });
   const fake = { rows: { 온라인: [mk('온라인', '')], 위탁사: [mk('위탁사', '[A]')], 공구: [] } };
   eq(invoiceGroups(fake, { mergeSamePerson: true }).count, 2);
   const same = { rows: { 온라인: [mk('온라인', ''), mk('온라인', '')], 위탁사: [], 공구: [] } };
@@ -217,6 +247,24 @@ await t('정적 점검: 네트워크 호출/외부 URL/로그 없음', () => {
     ok(!/https?:\/\//.test(s.replace(/https?:\/\/(schemas\.openxmlformats\.org|www\.w3\.org|schemas\.microsoft\.com)[^"'\s<]*/g, '')), `${f}: 외부 URL`);
   }
   const html = fs.readFileSync(path.join(here, '..', 'index.html'), 'utf8'); ok(!/<script[^>]+src="https?:/.test(html) && /connect-src 'none'/.test(html), 'index.html');
+});
+
+await t('다품목 주문: 주문 단위 결제액을 품목에 중복 반영하지 않고 상품구매금액 비율로 배분', async () => {
+  const src = parsed['가상_카페24.csv'];
+  const base = src.rows.find(r => r.name === '유자차');
+  const other = src.rows.find(r => r.name !== '유자차' && r.route === base.route);
+  ok(base && other, '예제 행 확인');
+  const mk = (r, no, gross) => ({ ...r, orderNo: 'V-MULTI-1', itemNo: no, pay: 30000, gross, qty: 1 });
+  const rows = [mk(base, 'V-MULTI-1-01', 20000), mk(other, 'V-MULTI-1-02', 40000)];
+  const p = buildPlan(learn, [{ ...src, rows }], { outDate: OUT_DATE });
+  const got = p.rows.온라인.filter(r => r.주문고유번호 === 'V-MULTI-1');
+  ok(got.length >= 2, '두 품목 모두 변환');
+  eq(got.reduce((a, r) => a + r.판매가, 0), 30000, '품목 판매가 합 = 주문 결제액');
+  ok(got.every(r => r.판매가 < 30000), '한 품목에 주문 전체 금액이 들어가면 안 됨');
+  ok(got.some(r => r._notes.some(n => /다품목 주문/.test(n))), '배분 근거 기록');
+  // 단일 품목 주문은 그대로
+  const solo = buildPlan(learn, [{ ...src, rows: [{ ...base, orderNo: 'V-SOLO', itemNo: 'V-SOLO-01', pay: 24900, gross: 24900, qty: 1 }] }], { outDate: OUT_DATE }).rows.온라인[0];
+  eq(solo.판매가, 24900);
 });
 
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
