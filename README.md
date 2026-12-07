@@ -127,6 +127,10 @@ node tests/real_check.mjs <발주통합.xlsx> <카페24.csv> <발주서.xlsx ...
 
 ## 7. GitHub Pages 배포 (사용자 수행)
 
+**방법 A — Actions(권장)**: `.github/workflows/pages.yml`이 `main` 푸시마다 가상 예제 테스트(`tests/run.mjs`, `tests/final.mjs`)를 통과해야 `index.html`·`styles.css`·`src/`만 배포합니다(테스트·예제·문서는 제외). 처음 한 번 `Settings → Pages → Source`를 `GitHub Actions`로 바꿔야 합니다. 이후 `Actions` 탭에서 `Deploy Pages`를 수동 실행(workflow_dispatch)할 수도 있습니다.
+
+**방법 B — 브랜치 직접 지정**
+
 1. 이 폴더를 저장소 루트로 푸시하고 `Settings → Pages`에서 브랜치 루트를 지정합니다. `.nojekyll`이 있어 `src/` 모듈이 그대로 서빙됩니다.
 2. 모든 경로가 상대 경로(`./src/app.js`)라 `https://<계정>.github.io/order-integration-v1/` 하위 경로와 가비아 DNS 연결 후 커스텀 도메인 모두에서 동작합니다.
 3. 배포 후 첫 점검: 페이지가 열리고 발주통합 파일을 끌어다 놓으면 학습이 끝나는지 확인합니다(수 초~수십 초, 파일이 큰 경우).
