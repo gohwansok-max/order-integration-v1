@@ -67,8 +67,11 @@ ok(/보류 처리/.test(await page.locator('#pane').innerText()) && await page.l
 
 // 내보내기
 await page.locator('#steps li').nth(4).click();
-const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '발주통합 XLSX 다운로드' }).click()]);
-ok(/검토용/.test(dl.suggestedFilename()), `보류가 있어 파일명에 검토용: ${dl.suggestedFilename()}`);
+const dlBtn = page.getByRole('button', { name: '발주통합 XLSX 다운로드' });
+ok(await dlBtn.isDisabled() && /읽지 못해 결과에서 빠진 파일/.test(await page.locator('#pane').innerText()), '빠진 파일이 있으면 다운로드 차단 + 목록 표시');
+await page.getByLabel(/검토용으로만 받겠습니다/).check();
+const [dl] = await Promise.all([page.waitForEvent('download'), dlBtn.click()]);
+ok(/검토용.*파일누락/.test(dl.suggestedFilename()), `보류가 있어 파일명에 검토용: ${dl.suggestedFilename()}`);
 const out = path.join(ROOT, 'tests', '.out-e2e.xlsx');
 await dl.saveAs(out);
 const book = await openXlsx(new Uint8Array(fs.readFileSync(out)));
