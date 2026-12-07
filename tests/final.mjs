@@ -163,6 +163,17 @@ await t('다품목 주문: 주문 결제액을 상품구매금액 비율로 배�
   const r = await round(files, { decisions: await cleanDecisions(files) });
   ok(chk(r.R, 'settle').status !== 'fail', '정상 배분은 통과: ' + chk(r.R, 'settle').items.map(i => i.msg).join(' / '));
 });
+await t('행사가 입력은 최종 검증에서 사용자 입력 근거로 별도 표시되고 판매가·정산가 대조는 통과', async () => {
+  const cafe = P['가상_카페24.csv'];
+  const a = cafe.rows.find(r => r.name === '유자차');
+  const files = clean.map(f => (f === cafe ? { ...cafe, rows: [{ ...a, orderNo: 'V-EV', itemNo: 'V-EV-01', pay: 24900, gross: 24900, qty: 1 }] } : f));
+  const d = await cleanDecisions(files); d.eventPrice = { [`${a.route}|유자차`]: { unit: 21000, label: '블프' } };
+  const r = await round(files, { decisions: d });
+  ok(chk(r.R, 'settle').items.some(i => /사용자 입력 행사가 적용 1행/.test(i.msg)), '행사가 표시: ' + chk(r.R, 'settle').items.map(i => i.msg).join(' / '));
+  ok(chk(r.R, 'settle').status !== 'fail', '정산 대조 통과');
+  const r0 = await round(files, { decisions: await cleanDecisions(files) });
+  ok(r.F.fingerprint !== r0.F.fingerprint, '행사가를 바꾸면 회차 코드가 달라짐');
+});
 await t('정산 기준 승인 전에는 확인 필요(이력 단가·학습 수수료율은 임의로 정답 처리하지 않음)', async () => {
   const plan = buildPlan(learn, clean, { outDate: OUT_DATE, decisions: dClean });
   const F = await runFinal({ learn, plan, files: clean, ctx: { decisions: dClean, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], approvals: {}, sender: SENDER } });

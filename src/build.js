@@ -172,13 +172,17 @@ export function buildPlan(learn, files, opt) {
       const rows = res.lines.map((l, i) => {
         const e = l.entry, qty = r.qty * l.mult;
         if (!e.units) { bad = `입수를 알 수 없음(${e.sans})`; return null; }
+        // 사용자가 입력한 행사가(구매처·품목별 개당 판매가). 카페24 CSV에는 행사·쿠폰 정보가 없어 사람이 알려 준다.
+        const evIn = dec.eventPrice?.[`${r.route}|${e.key}`];
+        const ev = evIn && evIn.unit > 0 ? { unit: Math.round(evIn.unit), label: String(evIn.label || '행사가').trim() } : null;
         return {
           채널: '온라인', 월: out.month, 주: wk.week, 발주일: opt.outDate, 주문일: dateSerial(r.date) ?? opt.outDate, '유,무상': '유상',
           구매처: r.route, 상세구매처: r.route, 제품명: e.product, 상세상품: e.detail, 수량: qty, units: e.units,
-          판매가: sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale), fee,
+          판매가: ev ? ev.unit * qty : sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale), fee, 행사: ev ? ev.label : '',
+          _event: ev ? { unit: ev.unit, label: ev.label, paidSale: sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale) } : null,
           구매자명: r.buyer, 구매자연락처: r.buyerPhone, 수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr,
           배송메세지: r.memo, 택배사: SETTINGS.defaultCourier, 주문고유번호: r.orderNo, 품목번호: r.itemNo,
-          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 ${shareBasis.get(r)} 비율로 배분`] : [])],
+          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(ev ? [`행사가 적용(${ev.label}): 개당 ${ev.unit}원 (사용자 입력)`] : []), ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 ${shareBasis.get(r)} 비율로 배분`] : [])],
           _orig: { name: r.name, option: r.option, qty: r.qty, sale, orderPay: r.pay, split: shares.has(r) }, _mult: l.mult,
         };
       });

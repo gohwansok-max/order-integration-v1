@@ -5,7 +5,7 @@ import { buildPlan, rowKey } from './build.js';
 import { runFinal, makeFingerprint } from './final.js';
 import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
-import { toSerial, fromSerial, pad2 } from './util.js';
+import { toSerial, fromSerial, pad2, squash } from './util.js';
 import { SETTINGS } from './settings.js';
 
 const $ = s => document.querySelector(s);
@@ -248,7 +248,36 @@ function paneConvert(pane) {
         h('tbody', {}, P.stats.perItem.map(i => h('tr', {}, h('td', {}, i.channel), h('td', {}, i.detail), h('td', { class: 'n' }, i.rows), h('td', { class: 'n' }, fmt(i.qty)), h('td', { class: 'n' }, fmt(i.pcs))))))))));
   if (P.warnings.length) pane.append(h('div', { class: 'card' }, h('h3', {}, `경고 ${P.warnings.length}건`), h('ul', {}, P.warnings.slice(0, 60).map(w => h('li', {}, w))),
     P.warnings.length > 60 ? h('p', { class: 'muted' }, `… 외 ${P.warnings.length - 60}건`) : null));
+  pane.append(eventPriceCard());
   pane.append(h('div', { class: 'row' }, h('button', { onclick: () => { state.step = P.holds.length ? 'holds' : 'export'; render(); } }, P.holds.length ? `보류 ${P.holds.length}건 확인하기` : '발주통합 만들기로')));
+}
+
+// 행사가 입력: 카페24 CSV에는 행사·쿠폰 정보가 없어 사람이 구매처·품목별 개당 판매가를 알려 주면 그 값으로 판매가·정산가를 만든다.
+function eventPriceCard() {
+  const P = state.plan, ev = state.decisions.eventPrice ??= {};
+  const items = new Map();
+  for (const r of P.rows.온라인) {
+    const key = `${r.구매처}|${squash(String(r.상세상품).replace(/^\[[^\]]+\]/, ''))}`;
+    const it = items.get(key) || items.set(key, { key, route: r.구매처, detail: r.상세상품, rows: 0, paid: [] }).get(key);
+    it.rows++; if (r._event) it.paid.push(r._event.paidSale / r.수량); else if (r.판매가 != null) it.paid.push(r.판매가 / r.수량);
+  }
+  const list = [...items.values()].sort((a, b) => a.route.localeCompare(b.route, 'ko') || a.detail.localeCompare(b.detail, 'ko'));
+  const sel = h('select', {}, h('option', { value: '' }, '구매처 · 상세상품 선택'),
+    ...list.map(i => h('option', { value: i.key }, `${i.route} · ${i.detail} (${i.rows}행${i.paid.length ? `, 현재 개당 ${fmt(Math.round(i.paid[0]))}원` : ''})`)));
+  const price = h('input', { type: 'number', min: '1', placeholder: '행사 개당 판매가(원)', size: 14 });
+  const label = h('input', { type: 'text', placeholder: '행사명(예: 블프, 소식쿠폰)', size: 16 });
+  const add = h('button', { class: 'ghost', onclick: () => {
+    const u = Math.round(Number(price.value));
+    if (!sel.value || !(u > 0)) { log('품목과 행사 개당 판매가를 입력하세요', true); return; }
+    ev[sel.value] = { unit: u, label: label.value.trim() || '행사가' }; rebuild(); render();
+  } }, '행사가 적용');
+  const applied = Object.entries(ev);
+  return h('div', { class: 'card' }, h('h3', {}, '행사가 입력(온라인, 선택)'),
+    h('p', { class: 'muted' }, '카페24 CSV에는 행사·쿠폰이 반영된 정산 기준이 없습니다. 구매처·품목별로 행사 개당 판매가를 입력하면 그 구매처의 해당 품목 전 행에 판매가 = 개당 × 수량, 정산가 = 판매가 × (1−수수료율)을 적용하고 `행사` 열에 행사명을 기록합니다. 입력 근거는 사용자이며 최종 검증에 별도 표시됩니다. 입력하지 않으면 카페24 실결제금액을 씁니다.'),
+    h('div', { class: 'row' }, sel, price, label, add),
+    applied.length ? h('table', {}, h('thead', {}, h('tr', {}, ...['구매처 · 품목', '개당 판매가', '행사명', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, applied.map(([k, v]) => h('tr', {}, h('td', {}, k.replace('|', ' · ')), h('td', { class: 'n' }, fmt(v.unit)), h('td', {}, v.label),
+        h('td', {}, h('button', { class: 'ghost', onclick: () => { delete ev[k]; rebuild(); render(); } }, '삭제')))))) : h('p', { class: 'muted' }, '적용된 행사가 없음'));
 }
 
 function catalogFor(hold) {

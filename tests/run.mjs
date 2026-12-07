@@ -285,5 +285,18 @@ await t('다품목 주문 배분 가중치: 발주DB 개당 판매가 이력(최
   eq(p0.rows.온라인.filter(r => r.주문고유번호 === 'V-W').map(r => r.판매가), [20000, 20000]);
 });
 
+await t('행사가 입력: 구매처·품목 전 행에 개당 × 수량으로 판매가·정산가 적용, 행사명 기록, 미입력 품목은 실결제금액', async () => {
+  const src = parsed['가상_카페24.csv'];
+  const a = src.rows.find(r => r.name === '유자차');
+  const rows = [{ ...a, orderNo: 'V-E1', itemNo: 'V-E1-01', pay: 24900, gross: 24900, qty: 1 }, { ...a, orderNo: 'V-E2', itemNo: 'V-E2-01', pay: 49800, gross: 49800, qty: 2 }];
+  const d = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, eventPrice: { [`${a.route}|유자차`]: { unit: 21000, label: '블프' } } };
+  const p = buildPlan(learn, [{ ...src, rows }], { outDate: OUT_DATE, decisions: d });
+  const got = p.rows.온라인.filter(r => /^V-E/.test(r.주문고유번호));
+  eq(got.map(r => r.판매가), [21000, 42000]);
+  ok(got.every(r => r.행사 === '블프' && r._notes.some(n => /행사가 적용\(블프\)/.test(n))), '행사명·메모');
+  const none = buildPlan(learn, [{ ...src, rows }], { outDate: OUT_DATE });
+  eq(none.rows.온라인.filter(r => /^V-E/.test(r.주문고유번호)).map(r => r.판매가), [24900, 49800]);
+});
+
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
 process.exit(fail ? 1 : 0);
