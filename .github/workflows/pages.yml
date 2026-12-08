@@ -1,0 +1,50 @@
+# GitHub Pages 배포: main에 푸시되면 정적 파일만 올린다(빌드 없음).
+# 사용 전 1회: Settings → Pages → Source 를 'GitHub Actions'로 지정.
+name: Deploy Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 단위·최종 검증 테스트(가상 예제)
+        run: |
+          node tests/run.mjs
+          node tests/final.mjs
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 배포 대상만 복사(테스트·예제·문서 제외)
+        run: |
+          mkdir -p _site
+          cp -r index.html styles.css src _site/
+          touch _site/.nojekyll
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
