@@ -9,6 +9,7 @@ import { exportWorkbook } from '../src/export.js';
 import { makeInvoiceXlsx, makeHoldXlsx, B_TYPE_HEADERS } from '../src/invoice.js';
 import { openXlsx, readGrid } from '../src/xlsx.js';
 import { readZip, entryText } from '../src/zip.js';
+import { explain, explainHold, groupProblems } from '../src/plain.js';
 import { resolveItem, buildIndex } from '../src/match.js';
 import { parseCsv } from '../src/csv.js';
 import { toSerial } from '../src/util.js';
@@ -296,6 +297,21 @@ await t('행사가 입력: 구매처·품목 전 행에 개당 × 수량으로 �
   ok(got.every(r => r.행사 === '블프' && r._notes.some(n => /행사가 적용\(블프\)/.test(n))), '행사명·메모');
   const none = buildPlan(learn, [{ ...src, rows }], { outDate: OUT_DATE });
   eq(none.rows.온라인.filter(r => /^V-E/.test(r.주문고유번호)).map(r => r.판매가), [24900, 49800]);
+});
+
+await t('쉬운 말 설명: 주요 보류·검증 문구가 규칙에 걸리고, 설명에 전문 용어가 없음', async () => {
+  const holdMsgs = ['사은품/증정/샘플 문구 포함', '상품과 쇼핑백이 함께 표기됨 — 세트/구성 확인', '품목명을 인식할 수 없음', '벌크 표기이나 수량(25/50/100)을 알 수 없음',
+    '입수 구분 문구가 없음', '입수 불일치', '수량이 0이거나 숫자가 아님', '수수료율을 학습하지 못한 구매처', '판매가(총 실결제금액)를 알 수 없음',
+    '입수를 알 수 없음', '정산 단가 이력이 없음', '입력 영역 용량 초과(행 확장 불가: 표 아래 요약표)', '복수 품목 표기(유자차, 레몬차)', '세트(+) 표기 — 확인 필요', '유자차: 이 목록에 해당 상세상품이 없음'];
+  for (const m of holdMsgs) { const e = explainHold(m); ok(e.known, `규칙 없음: ${m}`); ok(e.what && e.todo, `내용 비어 있음: ${m}`); }
+  const verMsgs = ['a.csv 3행: 변환·보류·제외 어디에도 없음', 'x 송장 3: 합포장이 꺼져 있는데 서로 다른 주문이 묶임', '회차 코드 불일치',
+    '송하인(보내는사람)이 비어 있음'.replace('송하인(보내는사람)', '보내는사람(송하인)'), '숫자 셀로 저장됨', '기대 100 ≠ 파일 90'];
+  for (const m of verMsgs) ok(explain(m, 'fail').known, `규칙 없음: ${m}`);
+  const jargon = /fingerprint|재읽기|파싱|해시|정규식|sheet|pivot|XML|B-type 데이터 행/i;
+  for (const m of [...holdMsgs, ...verMsgs]) { const e = explain(m); ok(!jargon.test(`${e.what}${e.why}${e.todo}`), `전문 용어 포함: ${m}`); }
+  ok(!explain('전혀 모르는 문구 ###', 'fail').known && /캡처/.test(explain('전혀 모르는 문구 ###', 'fail').todo), '모르는 문구는 안내 문구로');
+  const g = groupProblems([{ id: 'trace', items: [{ level: 'fail', msg: 'a 1행: 변환·보류·제외 어디에도 없음', file: 'a' }, { level: 'fail', msg: 'a 2행: 변환·보류·제외 어디에도 없음', file: 'a' }, { level: 'info', msg: 'x' }] }]);
+  eq(g.length, 1); eq(g[0].count, 2);
 });
 
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
