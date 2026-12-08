@@ -7,6 +7,7 @@ import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
 import { toSerial, fromSerial, pad2, squash } from './util.js';
 import { SETTINGS } from './settings.js';
+import { explain, explainHold, groupProblems, PLAIN_CHECK, STATUS_PLAIN } from './plain.js';
 
 const $ = s => document.querySelector(s);
 const h = (tag, props = {}, ...kids) => {
@@ -287,6 +288,13 @@ function catalogFor(hold) {
   return v ? [...v.entries.values()] : [];
 }
 
+// 쉬운 말 설명 박스: 무슨 일 / 왜 문제 / 어떻게 하면 되는지 + 원문(접힘)
+function plainBox(ex, raw) {
+  return h('div', {}, h('div', {}, h('b', {}, ex.what)), ex.why ? h('div', { class: 'muted' }, ex.why) : null,
+    h('div', {}, h('b', {}, '👉 '), ex.todo),
+    raw ? h('details', {}, h('summary', { class: 'muted' }, '원문 보기'), h('div', { class: 'muted' }, raw)) : null);
+}
+
 function paneHolds(pane) {
   const P = state.plan;
   pane.append(h('div', { class: 'card' }, h('h2', {}, '4. 보류 처리'),
@@ -305,9 +313,9 @@ function paneHolds(pane) {
       act.append(h('div', {}, why, h('button', { class: 'ghost', onclick: () => { const t = why.value.trim(); if (!t) { log('제외 사유를 입력하세요', true); return; } state.decisions.excludeRow[x.id] = t; rebuild(); render(); } }, '사유 남기고 제외')));
     }
     return h('tr', {}, h('td', {}, x.file), h('td', {}, x.channel || '-'), h('td', {}, `${x.src?.sheet ? x.src.sheet + ' ' : ''}${x.src?.row ?? ''}행`),
-      h('td', {}, x.item, x.option ? h('div', { class: 'muted' }, x.option) : null), h('td', { class: 'n' }, x.qty ?? ''), h('td', {}, x.reason), act);
+      h('td', {}, x.item, x.option ? h('div', { class: 'muted' }, x.option) : null), h('td', { class: 'n' }, x.qty ?? ''), h('td', { class: 'plain' }, plainBox(explainHold(x.reason), x.reason)), act);
   });
-  pane.append(h('div', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '채널', '위치', '상품', '수량', '사유', '처리'].map(t => h('th', {}, t)))), h('tbody', {}, rows))),
+  pane.append(h('div', { class: 'card' }, h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '채널', '위치', '상품', '수량', '무슨 일인가요?', '처리'].map(t => h('th', {}, t)))), h('tbody', {}, rows))),
     h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: async () => download(await makeHoldXlsx(P.holds), `보류내역_${ymd6()}.xlsx`) }, '보류내역 엑셀 받기'),
       h('button', { onclick: () => { state.step = 'export'; render(); } }, '보류는 두고 계속(검토용으로 저장)'))));
 }
@@ -413,6 +421,23 @@ function confirmList(inv) {
 const TAG = { pass: ['통과', 'ok'], review: ['확인 필요', 'warn'], fail: ['실패', 'bad'] };
 const tagOf = st => h('span', { class: `tag ${TAG[st][1]}` }, TAG[st][0]);
 
+// 최종 검증 결과를 비전문가용으로 요약: 판정 한 줄 + 문제 종류별 "무슨 일 / 왜 / 어떻게"
+function plainSummary(R) {
+  const st = STATUS_PLAIN[R.status];
+  const groups = groupProblems(R.checks);
+  const head = R.status === 'pass' ? '모든 검사를 통과했어요. 출고용 파일을 받아도 됩니다.'
+    : R.status === 'review' ? '사람이 확인해야 할 건이 있어요. 아래 내용을 보고 이상이 없으면 체크하세요.'
+      : '맞지 않는 곳이 있어서 출고용 파일을 받을 수 없어요. 아래 "어떻게 하면 되나요?"를 따라 주세요.';
+  return h('div', { class: `card note ${st.tone}` }, h('h2', {}, `${st.icon} ${st.label}`), h('p', {}, head),
+    ...groups.map(g => h('div', { class: 'card' },
+      h('h3', {}, `${g.level === 'fail' ? '❌' : '⚠️'} ${g.what}`, h('span', { class: 'muted' }, ` (${g.count}건)`)),
+      g.why ? h('div', { class: 'muted' }, g.why) : null,
+      h('div', {}, h('b', {}, '👉 어떻게 하면 되나요? '), g.todo),
+      g.examples.length ? h('details', {}, h('summary', { class: 'muted' }, `예시 보기(${g.examples.length}건)`),
+        h('ul', {}, g.examples.map(e => h('li', { class: 'muted' }, `${e.place ? e.place + ' — ' : ''}${e.msg}`)))) : null)),
+    h('p', { class: 'muted' }, '모르는 문구가 나오면 화면을 캡처해서 고환석 님께 알려 주세요. 아래 표는 자세한 내용(전문가용)입니다.'));
+}
+
 function paneFinal(pane) {
   const P = state.plan, F = state.final;
   const card = h('div', { class: 'card' }, h('h2', {}, '7. 출고 전 최종 검증'),
@@ -432,6 +457,7 @@ function paneFinal(pane) {
   if (!F) { card.append(h('p', { class: 'muted' }, '입력 파일·보류 처리·합포장·송하인·승인 기준 중 하나라도 바뀌면 이전 통과는 즉시 해제되고, 세 파일을 같은 회차로 다시 만들어 검증합니다.')); return; }
 
   const R = F.result;
+  pane.append(plainSummary(R));
   pane.append(h('div', { class: 'card' }, h('h3', {}, '종합 판정: ', tagOf(R.status), h('span', { class: 'muted' }, ` 회차 ${F.fp8} · ${R.kind}`)),
     h('div', { class: 'grid2' },
       h('div', { class: 'stat' }, h('b', {}, fmt(R.counts.invoices)), '송장(포장) 수'),
@@ -439,13 +465,13 @@ function paneFinal(pane) {
       h('div', { class: 'stat' }, h('b', {}, fmt(R.counts.holds)), '보류(미포함)'),
       h('div', { class: 'stat' }, h('b', {}, fmt(Object.values(R.counts.courier).reduce((a, b) => a + b, 0))), '직접배송·타 택배(제외)')),
     h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['판정', '검증 항목', '실패', '확인 필요', '수정할 단계'].map(t => h('th', {}, t)))),
-      h('tbody', {}, R.checks.map(c => h('tr', {}, h('td', {}, tagOf(c.status)), h('td', {}, c.title), h('td', { class: 'n' }, c.items.filter(i => i.level === 'fail').length),
+      h('tbody', {}, R.checks.map(c => h('tr', {}, h('td', {}, tagOf(c.status)), h('td', {}, PLAIN_CHECK[c.id]?.title || c.title), h('td', { class: 'n' }, c.items.filter(i => i.level === 'fail').length),
         h('td', { class: 'n' }, c.items.filter(i => i.level === 'review').length), h('td', {}, c.status === 'pass' ? '' : c.fix || ''))))))));
 
   const probs = R.checks.filter(c => c.items.some(i => i.level === 'fail' || i.level === 'review'));
   if (probs.length) pane.append(h('div', { class: 'card' }, h('h3', {}, '불일치·확인 목록(파일·행·수정할 단계)'),
-    ...probs.map(c => h('details', { open: c.status === 'fail' }, h('summary', {}, tagOf(c.status), ` ${c.title}`),
-      h('ul', {}, c.items.filter(i => i.level !== 'info').slice(0, 100).map(i => h('li', {}, h('b', {}, i.level === 'fail' ? '실패 ' : '확인 '), i.msg, i.fix ? h('span', { class: 'muted' }, ` → ${i.fix}`) : null)),
+    ...probs.map(c => h('details', { open: c.status === 'fail' }, h('summary', {}, tagOf(c.status), ` ${PLAIN_CHECK[c.id]?.title || c.title}`),
+      h('ul', {}, c.items.filter(i => i.level !== 'info').slice(0, 100).map(i => h('li', {}, h('b', {}, i.level === 'fail' ? '실패 ' : '확인 '), explain(i.msg, i.level).what, h('span', { class: 'muted' }, ` (원문: ${i.msg})`), i.fix ? h('span', { class: 'muted' }, ` → ${i.fix}`) : null)),
         c.items.filter(i => i.level !== 'info').length > 100 ? h('li', { class: 'muted' }, `… 외 ${c.items.filter(i => i.level !== 'info').length - 100}건(대조표 파일에서 전체 확인)`) : null)))));
 
   pane.append(h('div', { class: 'card' }, h('h3', {}, '파일별 처리 건수'),
