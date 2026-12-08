@@ -7,6 +7,7 @@ import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
 import { toSerial, fromSerial, pad2, squash } from './util.js';
 import { SETTINGS } from './settings.js';
+import { applyFixes, fixKind, checkFix, setFix, clearFix } from './fixes.js';
 import { explain, explainHold, groupProblems, PLAIN_CHECK, STATUS_PLAIN } from './plain.js';
 
 const $ = s => document.querySelector(s);
@@ -38,7 +39,7 @@ const state = {
   step: 'files', busy: null,
   base: null, learn: null, learnError: null,
   files: [], plan: null,
-  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {} },
+  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {} },
   outDate: toSerial(today.getFullYear(), today.getMonth() + 1, today.getDate()),
   weekOverride: null,
   sender: { name: SETTINGS.senderName, phone: '', zip: '', addr: '' },
@@ -130,12 +131,16 @@ async function runLearn() {
   rebuild();
 }
 
+// 화면에서 직접 입력한 값(decisions.fix)을 얹은 사본. 변환과 최종 검증이 항상 같은 사본을 쓴다.
+const eff = () => applyFixes(state.learn, state.files.map(f => f.parsed), state.decisions);
+
 function rebuild() {
   if (!state.learn) { state.plan = null; state.final = null; return; }
   try {
     const yr = fromSerial(state.outDate).y;
     void yr;
-    state.plan = buildPlan(state.learn, state.files.map(f => f.parsed), {
+    const E = eff();
+    state.plan = buildPlan(E.learn, E.files, {
       outDate: state.outDate, week: state.weekOverride, decisions: state.decisions,
       invoiceChannels: state.invoiceChannels, mergeSamePerson: state.mergeSamePerson, shipped: state.shipped, packAck: state.packAck,
     });
@@ -295,10 +300,37 @@ function plainBox(ex, raw) {
     raw ? h('details', {}, h('summary', { class: 'muted' }, '원문 보기'), h('div', { class: 'muted' }, raw)) : null);
 }
 
+// 바로 고치기 입력칸: 값을 넣고 [적용]을 누르면 엑셀 없이 이 화면에서 곧바로 반영된다.
+function fixBox(x, fk, after) {
+  const inp = h('input', { type: 'number', step: fk.type === 'fee' ? '0.1' : '1', min: '0', placeholder: `${fk.label}(${fk.unit})`, 'aria-label': `${fk.label} 입력` });
+  const msg = h('div', { class: 'muted' }, fk.hint + (fk.type === 'fee' && fk.route ? ` — 대상: ${fk.route}` : ''));
+  const btn = h('button', { onclick: () => {
+    const c = checkFix(fk, inp.value);
+    if (!c.ok) { msg.textContent = c.msg; msg.className = 'note bad'; return; }
+    setFix(state.decisions, x, fk, c.value);
+    log(`${fk.label} 직접 입력 적용`);
+    rebuild(); render(); if (after) after();
+  } }, '적용');
+  return h('div', { class: 'fixbox' }, h('b', {}, '✏️ 바로 고치기 '), inp, ' ', btn, msg);
+}
+
+// 직접 입력한 값 목록(되돌리기). 입력 값은 파일에 저장되지 않고 이 화면에서만 적용된다.
+function fixedCard() {
+  const fx = state.decisions.fix || {};
+  const ids = Object.keys(fx);
+  if (!ids.length) return null;
+  const name = k => k.startsWith('fee|') ? `수수료율 ${(fx[k].rate * 100).toFixed(1)}% — ${k.slice(4) || '(판매처 비어 있음)'}`
+    : Object.entries(fx[k]).map(([a, v]) => `${{ qty: '수량', pay: '결제금액', price: '단가' }[a] || a} ${v}`).join(', ') + ` — 주문서 위치 ${k.split(':').pop()}행`;
+  return h('div', { class: 'card' }, h('h3', {}, `✏️ 화면에서 직접 입력한 값 ${ids.length}건`),
+    h('p', { class: 'muted' }, '원본 파일은 바뀌지 않아요. 잘못 넣었으면 되돌리기를 누르세요. 입력한 값은 결과 파일의 비고(메모)와 최종 검증의 "확인" 근거에 남아요.'),
+    h('ul', {}, ids.map(k => h('li', {}, name(k), ' ', h('button', { class: 'ghost', onclick: () => { clearFix(state.decisions, k); rebuild(); render(); } }, '되돌리기')))));
+}
+
 function paneHolds(pane) {
   const P = state.plan;
   pane.append(h('div', { class: 'card' }, h('h2', {}, '4. 보류 처리'),
     h('p', { class: 'muted' }, '세트·사은품·복수 품목·입수 충돌·이력 없는 품목은 자동 변환하지 않습니다. 직접 지정하거나 제안을 승인하면 즉시 반영됩니다.')));
+  const fc = fixedCard(); if (fc) pane.append(fc);
   if (!P.holds.length) { pane.append(h('div', { class: 'note ok' }, '보류 건이 없습니다. 발주통합을 만들 수 있습니다.')); pane.append(h('button', { onclick: () => { state.step = 'export'; render(); } }, '다음: 발주통합 만들기')); return; }
   const rows = P.holds.map(x => {
     const act = h('td', {});
@@ -308,6 +340,8 @@ function paneHolds(pane) {
         h('option', { value: '' }, '품목 직접 지정…'), ...cat.map(e => h('option', { value: e.key }, e.detail))));
       if (x.suggest) act.append(h('button', { class: 'ghost', onclick: () => { state.decisions.accept[x.id] = true; rebuild(); render(); } }, `제안 승인: ${x.suggest.sans}`));
     }
+    const fk = fixKind(x);
+    if (fk) act.append(fixBox(x, fk));
     if (x.kind !== 'capacity') {
       const why = h('input', { type: 'text', placeholder: '제외 사유', size: 12 });
       act.append(h('div', {}, why, h('button', { class: 'ghost', onclick: () => { const t = why.value.trim(); if (!t) { log('제외 사유를 입력하세요', true); return; } state.decisions.excludeRow[x.id] = t; rebuild(); render(); } }, '사유 남기고 제외')));
@@ -404,7 +438,8 @@ async function releasedOk() {
 async function runFinalNow() {
   state.busy = 'final'; state.finalError = null; state.final = null; state.allowReview = false; render();
   try {
-    const r = await runFinal({ learn: state.learn, plan: state.plan, files: state.files.map(f => f.parsed), ctx: ctxNow() });
+    const E = eff();
+    const r = await runFinal({ learn: E.learn, plan: state.plan, files: E.files, ctx: ctxNow() });
     state.final = { ...r, plan: state.plan };
     log(`최종 검증: ${{ pass: '통과', review: '확인 필요', fail: '실패' }[r.result.status]} (송장 ${r.result.counts.invoices}건)`, r.result.status !== 'pass');
   } catch (e) { state.finalError = e.message; log(`최종 검증 오류: ${e.message}`, true); }
@@ -433,9 +468,32 @@ function plainSummary(R) {
       h('h3', {}, `${g.level === 'fail' ? '❌' : '⚠️'} ${g.what}`, h('span', { class: 'muted' }, ` (${g.count}건)`)),
       g.why ? h('div', { class: 'muted' }, g.why) : null,
       h('div', {}, h('b', {}, '👉 어떻게 하면 되나요? '), g.todo),
+      finalFix(g),
       g.examples.length ? h('details', {}, h('summary', { class: 'muted' }, `예시 보기(${g.examples.length}건)`),
         h('ul', {}, g.examples.map(e => h('li', { class: 'muted' }, `${e.place ? e.place + ' — ' : ''}${e.msg}`)))) : null)),
     h('p', { class: 'muted' }, '모르는 문구가 나오면 화면을 캡처해서 고환석 님께 알려 주세요. 아래 표는 자세한 내용(전문가용)입니다.'));
+}
+
+const STEP_IDS = { 1: 'files', 2: 'learn', 3: 'convert', 4: 'holds', 5: 'export', 6: 'invoice', 7: 'final' };
+// 최종 검증 결과에서 바로 고칠 수 있는 항목에 [고치기] 입력/버튼을 붙인다. 고친 뒤 최종 검증을 자동으로 다시 돌린다.
+function finalFix(g) {
+  const redo = () => { state.final = null; runFinalNow(); };
+  const box = (...kids) => h('div', { class: 'fixbox' }, h('b', {}, '✏️ 바로 고치기 '), ...kids);
+  if (g.key === 'sender' || g.key === 'sender-phone') {
+    const k = g.key === 'sender' ? 'name' : 'phone';
+    const inp = h('input', { type: 'text', value: state.sender[k] || '', placeholder: k === 'name' ? '보내는 사람 이름' : '보내는 사람 전화번호(예: 010-1234-5678)', size: 24 });
+    return box(inp, ' ', h('button', { onclick: () => { const v = inp.value.trim(); if (!v) { log('값을 입력하세요', true); return; } state.sender[k] = v; log('송하인 입력 적용'); rebuild(); render(); redo(); } }, '적용하고 다시 검증'));
+  }
+  if (g.key === 'invoice-confirm') {
+    return box(h('button', { onclick: () => { for (const v of state.plan.invoice.invoices) if (v.confirm.length) state.packAck[v.id] = true; rebuild(); render(); redo(); } }, '목록을 눈으로 확인했어요 → 모두 확인함 체크'),
+      h('span', { class: 'muted' }, ' 한 상자로 보내도 되는지 직접 보신 뒤에 누르세요.'));
+  }
+  if (g.key === 'approve-settle') return box(h('button', { onclick: () => { state.approvals.settlement = true; redo(); } }, '정산 기준 승인하고 다시 검증'));
+  if (g.key === 'price-diff' || g.key === 'price-total') return box(h('button', { onclick: () => { state.approvals.priceDiff = true; redo(); } }, '단가 차이를 확인했어요 → 승인하고 다시 검증'));
+  const m = /(\d)단계/.exec(g.fix || '');
+  const to = m && STEP_IDS[m[1]];
+  if (to && to !== 'final') return box(h('button', { class: 'ghost', onclick: () => { state.step = to; render(); } }, `${m[1]}단계로 이동해서 고치기`));
+  return null;
 }
 
 function paneFinal(pane) {
