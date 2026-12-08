@@ -13,6 +13,7 @@ import { makePackingXlsx } from '../src/pack.js';
 import { readZip, entryText } from '../src/zip.js';
 import { toSerial } from '../src/util.js';
 import { SETTINGS } from '../src/settings.js';
+import { applyFixes, fixKind, checkFix, setFix } from '../src/fixes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EX = path.join(here, '..', 'examples');
@@ -280,6 +281,39 @@ await t('다른 설정(합포장)으로 만든 파일을 다른 계획에 끼워
   ok(on.plan.invoice.count < off.plan.invoice.count, '합포장 켜짐/꺼짐의 송장 수가 달라야 함');
   const R = await verifyBundle({ learn, plan: on.plan, files: files2, bytes: off.F.bytes, opt: { approvals: APPROVED, mergeSamePerson: true, invoiceChannels: ['온라인', '위탁사', '공구'], shipped: new Set(), sender: SENDER, fp8: on.F.fp8 } });
   eq(R.status, 'fail');
+});
+
+console.log('\n화면에서 바로 고치기(엑셀 없이 값 입력)');
+await t('수량 0 → 수량 입력으로 변환되고 최종 검증 수량 대조도 통과', async () => {
+  const f = edit(P['가상_카페24.csv'], (r) => { if (r.src.row === 2) r.qty = 0; }, 'q');
+  const d = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {} };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d });
+  const h = p0.holds.find(x => x.src.row === 2); ok(h, '수량 0 보류 없음');
+  const fk = fixKind(h); eq(fk.type, 'qty');
+  ok(!checkFix(fk, 'abc').ok && !checkFix(fk, '0').ok && !checkFix(fk, '1.5').ok, '잘못된 값은 거부');
+  const c = checkFix(fk, '3'); ok(c.ok, '3 허용'); setFix(d, h, fk, c.value);
+  const E = applyFixes(learn, [f], d);
+  ok(f.rows.find(r => r.src.row === 2).qty === 0, '원본 객체는 변경되지 않음');
+  const plan = buildPlan(E.learn, E.files, { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  ok(!plan.holds.some(x => x.src.row === 2), '보류 해소');
+  const rows = plan.rows.온라인.filter(r => r._src.row === 2); ok(rows.length && rows.every(r => r.수량 === 3 * r._mult), '수량 반영');
+  const F = await runFinal({ learn: E.learn, plan, files: E.files, ctx: { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() } });
+  eq(chk(F.result, 'items').items.filter(i => i.level === 'fail').length, 0, '품목·수량 대조');
+  ok(F.fingerprint !== (await runFinal({ learn, plan: buildPlan(learn, [f], { outDate: OUT_DATE, decisions: { ...d, fix: {} } }), files: [f], ctx: { decisions: { ...d, fix: {} }, outDate: OUT_DATE, sender: SENDER, approvals: APPROVED, invoiceChannels: [], packAck: {}, shipped: new Set() } })).fingerprint, '입력값이 바뀌면 회차 코드도 달라짐');
+});
+await t('처음 보는 판매처 → 수수료율 입력으로 변환(정산가 = 판매가×(1−수수료율))', async () => {
+  const f = edit(P['가상_카페24.csv'], (r) => { if (r.src.row === 2) r.route = '새판매처가상'; }, 'f');
+  const d = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {} };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d });
+  const h = p0.holds.find(x => x.src.row === 2); ok(h && fixKind(h).type === 'fee' && fixKind(h).route === '새판매처가상', '수수료율 보류');
+  ok(!checkFix(fixKind(h), '80').ok && !checkFix(fixKind(h), '0').ok, '비정상 수수료율 거부');
+  setFix(d, h, fixKind(h), checkFix(fixKind(h), '7').value);
+  const E = applyFixes(learn, [f], d);
+  ok(!learn.online.fees.has('새판매처가상'), '원본 학습값은 변경되지 않음');
+  const plan = buildPlan(E.learn, E.files, { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  const r = plan.rows.온라인.find(x => x._src.row === 2); ok(r && r.fee === 0.07, '수수료율 7% 반영');
+  const F = await runFinal({ learn: E.learn, plan, files: E.files, ctx: { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() } });
+  eq(chk(F.result, 'settle').items.filter(i => i.level === 'fail').length, 0, '정산 대조');
 });
 
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);

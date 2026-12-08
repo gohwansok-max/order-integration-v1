@@ -98,6 +98,10 @@ await page.getByLabel(/검토용으로만 받겠습니다\(출고에 쓰지 않�
 const [dl3] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '포장리스트 XLSX' }).click()]);
 ok(/포장리스트_\d{6}_검토용_파일누락\.xlsx/.test(dl3.suggestedFilename()), `검토용으로만 허용: ${dl3.suggestedFilename()}`);
 
+ok(/어떻게 하면 되나요/.test(finalText) && /바로 고치기/.test(finalText), '최종 검증: 쉬운 말 설명 + 바로 고치기 표시');
+await page.getByRole('button', { name: /단계로 이동해서 고치기/ }).first().click();
+ok(await page.locator('#steps li[aria-current=step]').count() === 1 && !/종합 판정/.test(await page.locator('#pane').innerText()), '바로 고치기 버튼이 해당 단계로 이동');
+
 ok(afterSelect.length === 0, `파일 선택 이후 네트워크 요청 0건 (${afterSelect.join(', ') || '없음'})`);
 ok(consoleMsgs.length === 0, `콘솔 메시지 0건 (${consoleMsgs.join(' | ') || '없음'})`);
 ok(errors.length === 0, `페이지 오류 0건 (${errors.join(' | ') || '없음'})`);
