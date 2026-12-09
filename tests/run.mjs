@@ -314,5 +314,14 @@ await t('쉬운 말 설명: 주요 보류·검증 문구가 규칙에 걸리고,
   eq(g.length, 1); eq(g[0].count, 2);
 });
 
+await t('헤더가 다른 발주서는 분류 불가 + 없는 열 진단(개인정보 없이 열 이름만)', async () => {
+  const { makeXlsx } = await import('../src/invoice.js');
+  const bytes = await makeXlsx('발주', ['번호', '상품명', '주문수량', '받는분주소', '비고'], [['1', '가상상품', '2', '가상주소', '']]);
+  const f = await readInput({ name: '가상_헤더다름.xlsx', bytes }, { yearRef: 2026 });
+  ok(f.kind !== 'vendor' && /시트·헤더가 일치하지 않음/.test(f.reason), '분류 불가');
+  ok(f.diag?.some(x => /없는 열/.test(x) && /받는 사람/.test(x)), `진단: ${JSON.stringify(f.diag)}`);
+  ok(!JSON.stringify(f.diag).includes('가상주소') && !JSON.stringify(f.diag).includes('가상상품'), '셀 값은 진단에 포함하지 않음');
+});
+
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);
 process.exit(fail ? 1 : 0);

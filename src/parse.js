@@ -124,16 +124,37 @@ const normZip = (t, warns) => {
   return t;
 };
 
+// 분류 실패 진단: 개인정보가 섞이지 않도록 '양식에 정의된 열 이름'과 찾았는지 여부만 돌려준다(시트 셀 원문은 쓰지 않음).
+const FIELD_LABEL = { paidAt: '결제일시', name: '상품명', qty: '수량', recipient: '받는 사람', addr: '주소', orderNo: '주문번호', phone: '연락처' };
+function diagnoseSheet(grid) {
+  let best = null;
+  const rows = [...grid.keys()].sort((a, b) => a - b).filter(r => r <= 20);
+  for (const kind of ['template', 'supply', 'lotte']) {
+    for (const r of rows) {
+      const byName = new Set([...grid.get(r).values()].map(v => sq(v.text)).filter(Boolean));
+      const matched = [], missing = [];
+      for (const f of REQUIRED[kind]) {
+        const hit = ALIAS[kind][f].find(n => byName.has(sq(n)));
+        hit ? matched.push(hit) : missing.push({ label: FIELD_LABEL[f] || f, expected: ALIAS[kind][f] });
+      }
+      if (matched.length < 2) continue; // 헤더 행으로 볼 수 없는 행(데이터일 수 있음)은 쓰지 않는다
+      if (!best || missing.length < best.missing.length || (missing.length === best.missing.length && matched.length > best.matched.length)) best = { kind, row: r, matched, missing };
+    }
+  }
+  return best;
+}
+const KIND_LABEL = { template: '통일 상품명 템플릿', supply: '공급사 포맷', lotte: '롯데 포맷' };
+
 async function readXlsxFile(out, bytes, ctx) {
   const book = await openXlsx(bytes);
   const names = book.sheets.map(s => s.name);
   if (names.includes('발주DB') && names.includes('상품마스터')) { out.kind = 'base'; out.sheets = names; return out; }
-  const found = [];
+  const found = [], diag = [];
   for (const sh of book.sheets) {
-    if (sh.state !== 'visible') continue;
+    if (sh.state !== 'visible') { diag.push(`시트 '${sh.name}': 숨겨진 시트라 건너뜀`); continue; }
     let grid;
-    try { grid = await readGrid(book, sh.name, { maxRows: 5000 }); } catch { continue; }
-    if (!grid.size) continue;
+    try { grid = await readGrid(book, sh.name, { maxRows: 5000 }); } catch { diag.push(`시트 '${sh.name}': 읽지 못함`); continue; }
+    if (!grid.size) { diag.push(`시트 '${sh.name}': 비어 있음`); continue; }
     // 송장 양식 샘플(롯데 B-type)은 먼저 판별
     const sample = [...grid.entries()].filter(([r]) => r <= 5).find(([, row]) => {
       const set = new Set([...row.values()].map(v => sq(v.text)));
@@ -151,11 +172,14 @@ async function readXlsxFile(out, bytes, ctx) {
       found.push({ sh, grid, kind: isInvoiceSample(l.h.names) ? 'invoice-sample' : 'lotte', h: l.h });
       continue;
     }
+    const d = diagnoseSheet(grid);
+    diag.push(d ? `시트 '${sh.name}': ${KIND_LABEL[d.kind]}과 가장 비슷함(${d.row}행) — 없는 열: ${d.missing.map(m => `${m.label}(${m.expected.join(' 또는 ')})`).join(', ') || '없음'}`
+      : `시트 '${sh.name}': 앞쪽 20행 안에서 양식의 열 이름(상품명·수량·수령인·주소 등)을 찾지 못함`);
     // 헤더가 양식과 비슷하지만 필수열이 빠진 경우 사유 기록
     const first = grid.get([...grid.keys()].sort((a, b) => a - b)[0]);
     if (first && [...first.values()].some(v => /수취인|수령인|받는사람/.test(v.text))) out.warnings.push(`시트 '${sh.name}': 수취인 열은 있으나 필수 열(상품명·수량·주소 등)이 부족해 건너뜀`);
   }
-  if (!found.length) { out.reason = '알려진 발주서 양식(통일 상품명 템플릿 / 공급사 포맷 / 롯데 포맷)과 시트·헤더가 일치하지 않음'; return out; }
+  if (!found.length) { out.reason = '알려진 발주서 양식(통일 상품명 템플릿 / 공급사 포맷 / 롯데 포맷)과 시트·헤더가 일치하지 않음'; out.diag = diag; return out; }
   if (found.some(f => f.kind === 'invoice-sample')) {
     out.kind = 'invoice-sample';
     out.sender = senderFromSample(found.find(f => f.kind === 'invoice-sample'));

@@ -170,7 +170,8 @@ src/export.js                 3개 탭 입력 영역 교체, 나머지 파트 �
 src/invoice.js                롯데 B-type XLSX·보류내역 XLSX 작성, 다중 시트 XLSX 작성기
 src/pack.js                   공장 택배실용 포장리스트 XLSX(근사 양식), 품목 합계
 src/verify.js                 출고 전 최종 검증: 내보낸 XLSX 재읽기 대조, 통과/확인 필요/실패 판정
-src/fixes.js                  화면에서 바로 고치기: 수량·결제금액·단가·수수료율을 입력하면 엑셀 없이 반영(원본 객체는 그대로, 사본에만 적용)
+src/fixes.js                  화면에서 바로 고치기(수량·결제금액·단가·수수료율) + 2단계 기준 수정(dbEdit) + 행사·프로모션(기간·할인가, promo). 사본에만 적용, 원본 불변
+src/newitems.js               신제품 추가·세트 구성(A+B+C) 칸 나누기
 src/plain.js                  보류 사유·검증 문구를 "무슨 일/왜/어떻게 하면 되나요" 쉬운 말로 변환(원문은 접어서 표시, 모르는 문구는 캡처 안내)
 src/final.js                  같은 회차 3개 파일 생성·회차 코드·검증 대조표
 src/xlsx.js, zip.js, csv.js   의존성 없는 XLSX/ZIP/CSV 처리(외부 라이브러리 없음)

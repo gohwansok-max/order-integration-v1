@@ -1,6 +1,8 @@
 // 파싱된 파일 + 학습 결과 → 탭별 입력 행, 보류, 경고, 집계, 송장 그룹.
 import { MAX_EXTEND } from './extend.js';
 import { squash, fromSerial, mode } from './util.js';
+import { multiReady, lookupEntry } from './newitems.js';
+import { promoList, promoActive } from './fixes.js';
 import { buildIndex, resolveItem } from './match.js';
 import { identifyVendor, channelOf } from './parse.js';
 import { weekFor, CHANNELS } from './learn.js';
@@ -52,7 +54,7 @@ export function buildPlan(learn, files, opt) {
     out.fileStats.push(st);
     if (f.kind === 'base') { st.status = 'base'; st.note = '기준 발주통합(읽기 전용)'; continue; }
     if (f.kind === 'invoice-sample') { st.status = 'sample'; st.note = '송장 양식 샘플(송하인 정보만 사용)'; continue; }
-    if (f.kind === 'error' || f.kind === 'unknown') { st.status = 'unclassified'; st.note = f.reason || '분류 불가'; st.read = null; continue; }
+    if (f.kind === 'error' || f.kind === 'unknown') { st.status = 'unclassified'; st.note = f.reason || '분류 불가'; st.diag = f.diag || null; st.read = null; continue; }
     if (out.seenHash.has(f.hash)) { st.status = 'duplicate'; st.note = `내용이 같은 파일(${out.seenHash.get(f.hash)})이 이미 있어 집계에서 제외`; out.warnings.push(`중복 파일: ${f.name} = ${out.seenHash.get(f.hash)}`); continue; }
     out.seenHash.set(f.hash, f.name);
     if (dec.skipFile?.[f.hash]) {
@@ -105,10 +107,16 @@ export function buildPlan(learn, files, opt) {
   }
 
   function resolve(f, r, index, fallback, holdId) {
+    // 구성 직접 지정(한 줄을 여러 품목으로 나눔). 발주DB에 없는 신규 품목도 직접 추가해 고를 수 있다.
+    const slots = dec.multi?.[holdId];
+    if (multiReady(slots)) {
+      const lines = slots.map(sl => ({ entry: lookupEntry(sl.key, index, fallback, dec), mult: sl.mult }));
+      if (lines.every(l => l.entry)) return { ok: true, lines, notes: [`구성 직접 지정(${lines.length}품목)`, ...lines.filter(l => l.entry._new).map(l => `신규 품목 직접 추가: ${l.entry.sans}`)] };
+    }
     const manualKey = dec.manual?.[holdId];
     if (manualKey) {
-      const e = index.catalog.get(manualKey) || fallback?.catalog.get(manualKey);
-      if (e) return { ok: true, lines: [{ entry: e, mult: 1 }], notes: ['수동 지정'] };
+      const e = lookupEntry(manualKey, index, fallback, dec);
+      if (e) return { ok: true, lines: [{ entry: e, mult: 1 }], notes: ['수동 지정', ...(e._new ? [`신규 품목 직접 추가: ${e.sans}`] : [])] };
     }
     const res = resolveItem({ name: r.name, option: r.option, unitsHint: r.unitsHint }, index, fallback);
     if (!res.ok && res.suggest && dec.accept?.[holdId]) {
@@ -173,7 +181,8 @@ export function buildPlan(learn, files, opt) {
         const e = l.entry, qty = r.qty * l.mult;
         if (!e.units) { bad = `입수를 알 수 없음(${e.sans})`; return null; }
         // 사용자가 입력한 행사가(구매처·품목별 개당 판매가). 카페24 CSV에는 행사·쿠폰 정보가 없어 사람이 알려 준다.
-        const evIn = dec.eventPrice?.[`${r.route}|${e.key}`];
+        const pr = promoList(dec).find(p => p.scope === 'online' && p.owner === r.route && p.key === e.key && promoActive(p, dateSerial(r.date) ?? opt.outDate));
+        const evIn = pr ? { unit: pr.price, label: pr.label } : dec.eventPrice?.[`${r.route}|${e.key}`];
         const ev = evIn && evIn.unit > 0 ? { unit: Math.round(evIn.unit), label: String(evIn.label || '행사가').trim() } : null;
         return {
           채널: '온라인', 월: out.month, 주: wk.week, 발주일: opt.outDate, 주문일: dateSerial(r.date) ?? opt.outDate, '유,무상': '유상',
@@ -182,7 +191,7 @@ export function buildPlan(learn, files, opt) {
           _event: ev ? { unit: ev.unit, label: ev.label, paidSale: sale == null ? null : (res.lines.length > 1 ? Math.round(sale * weights[i] / wsum) : sale) } : null,
           구매자명: r.buyer, 구매자연락처: r.buyerPhone, 수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr,
           배송메세지: r.memo, 택배사: SETTINGS.defaultCourier, 주문고유번호: r.orderNo, 품목번호: r.itemNo,
-          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...r.warnings, ...(ev ? [`행사가 적용(${ev.label}): 개당 ${ev.unit}원 (사용자 입력)`] : []), ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 ${shareBasis.get(r)} 비율로 배분`] : [])],
+          _src: { file: f.name, row: r.src.row }, _notes: [...res.notes, ...res.lines.filter(l => l.entry._edited).map(l => `기준 수정(화면): ${l.entry.sans}`), ...r.warnings, ...(ev ? [`행사가 적용(${ev.label}): 개당 ${ev.unit}원 (사용자 입력)`] : []), ...(shares.has(r) ? [`다품목 주문: 주문 결제액 ${r.pay}원을 ${shareBasis.get(r)} 비율로 배분`] : [])],
           _orig: { name: r.name, option: r.option, qty: r.qty, sale, orderPay: r.pay, split: shares.has(r) }, _mult: l.mult,
         };
       });
@@ -208,8 +217,8 @@ export function buildPlan(learn, files, opt) {
         const e = l.entry, qty = r.qty * l.mult;
         if (!e.units) { bad = `입수를 알 수 없음(${e.sans})`; return null; }
         const own = index.catalog.has(e.key);
-        let price = own ? e.price : null;
-        const notes = [...res.notes, ...r.warnings];
+        let price = own || e._new ? e.price : null;
+        const notes = [...res.notes, ...r.warnings, ...(e._edited ? [`기준 수정(화면): ${e.sans}`] : []), ...(e._promo ? [`행사가 적용(${e._promo}): 단가 ${e.price}원 (사용자 입력 기간)`] : [])];
         const accepted = !own;
         const detail = /^\[/.test(e.detail) ? e.detail : (vendor.tag ? `[${vendor.tag}]${e.sans}` : e.sans);
         if (price == null) {
@@ -218,7 +227,7 @@ export function buildPlan(learn, files, opt) {
         } else if (r.priceHint > 0 && r.priceHint !== price && res.lines.length === 1) {
           notes.push(`파일 단가 ${r.priceHint} ≠ 발주DB 단가 ${price}(발주DB 값 사용)`);
         }
-        if (accepted && !dec.manual?.[holdId]) notes.push('이 거래처 이력에 없는 품목(승인됨)');
+        if (accepted && !e._new && !dec.manual?.[holdId] && !dec.multi?.[holdId]) notes.push('이 거래처 이력에 없는 품목(승인됨)');
         return {
           채널: ch, 월: out.month, 주: wk.week, 발주일: opt.outDate, 주문일: dateSerial(r.date) ?? dateSerial(f.defaultDate) ?? opt.outDate, '유,무상': '유상',
           구매처: vendor.name, 상세구매처: vendor.name, 제품명: e.product, 상세상품: detail, 수량: qty, units: e.units, price,
@@ -226,7 +235,7 @@ export function buildPlan(learn, files, opt) {
           수취인명: r.recipient, '수취인 연락처': r.phone, 우편번호: r.zip, 주소: r.addr, 배송메세지: r.memo,
           택배사: COURIERS.includes(r.courier) ? r.courier : (vendor.courier || SETTINGS.defaultCourier), 주문고유번호: r.orderNo,
           _src: { file: f.name, row: r.src.row, sheet: r.src.sheet }, _notes: notes,
-          _orig: { name: r.name, option: r.option, qty: r.qty, priceHint: r.priceHint }, _mult: l.mult, _priceSrc: own && e.price != null ? 'db' : 'file',
+          _orig: { name: r.name, option: r.option, qty: r.qty, priceHint: r.priceHint }, _mult: l.mult, _priceSrc: e._new && e.price != null ? 'user' : own && e.price != null ? 'db' : 'file',
         };
       });
       if (bad) { holdRow(f, st, ch, r, bad); continue; }

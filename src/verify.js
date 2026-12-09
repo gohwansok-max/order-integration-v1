@@ -167,6 +167,11 @@ export async function verifyBundle({ learn, plan, files, bytes, opt = {} }) {
     }
     // 위탁사·공구: 정산가 = 수량 × 단가. 단가 근거 = 파일 단가 또는 발주DB 이력(최빈값)
     const applied = o.num.단가;
+    if (r._priceSrc === 'user') {
+      if (!near(o.num.정산가, r.수량 * applied)) { add(c5, 'fail', `${ch} ${o.rn}행 정산가: ${r.수량} × ${applied} ≠ 파일 ${o.num.정산가}`, loc); return; }
+      if (!approvals.priceDiff) add(c5, 'review', `${ch} ${o.rn}행: 신규 품목 단가 ${applied}원은 화면에서 직접 입력한 값 — 단가 승인 필요`, loc);
+      return;
+    }
     if (!near(o.num.정산가, r.수량 * applied)) { add(c5, 'fail', `${ch} ${o.rn}행 정산가: ${r.수량} × ${applied} ≠ 파일 ${o.num.정산가}`, loc); settleDiffs.push({ ...loc, item: r.상세상품, applied: o.num.정산가, expected: r.수량 * applied, reason: '수량×단가 불일치' }); return; }
     const vendor = [...learn.vendors.values()].find(v => v.name === r.구매처);
     const entry = vendor?.entries.get(squash(itemKey(r.상세상품)));
@@ -245,6 +250,16 @@ export async function verifyBundle({ learn, plan, files, bytes, opt = {} }) {
       entry = vendor?.entries.get(key) || learn.online.entries.get(key) || masterByKey.get(key);
     }
     if (ch === '온라인' && /^\[/.test(detail)) add(c6, 'fail', `${ch} ${o.rn}행: 온라인 상세상품에 위탁사 태그가 붙음('${detail}')`, loc);
+    if (!entry && opt.newItems?.[key]) {
+      // 화면에서 직접 추가한 신규 품목: 입력한 입수·제품명과 파일 값이 같은지만 확인한다.
+      const ni = opt.newItems[key];
+      if (ni.units !== r.units) add(c6, 'fail', `${ch} ${o.rn}행: 입수 ${r.units} ≠ 직접 추가한 신규 품목 입수 ${ni.units}`, loc);
+      if (o.text.제품명 !== ni.product) add(c6, 'fail', `${ch} ${o.rn}행: 제품명 '${o.text.제품명}' ≠ 직접 추가한 신규 품목 제품명 '${ni.product}'`, loc);
+      const srcRow2 = bySrc.get(srcId(r._src.file, r._src.sheet, r._src.row));
+      if (srcRow2 && o.num.수량 !== srcRow2.qty * r._mult) add(c6, 'fail', `${ch} ${o.rn}행: 판매 단위 수량 ${o.num.수량} ≠ 원본 수량 ${srcRow2.qty}×${r._mult}`, loc);
+      add(c6, 'info', `${ch} ${o.rn}행: 화면에서 직접 추가한 신규 품목 '${sans}'(입수 ${ni.units}) — 발주DB에 정식 등록 권장`, loc);
+      return;
+    }
     if (!entry) { add(c6, 'review', `${ch} ${o.rn}행: '${sans}'가 발주DB 품목 목록에 없음(승인된 신규 품목?)`, loc); return; }
     if (entry.units && entry.units !== r.units) add(c6, 'fail', `${ch} ${o.rn}행: 입수 ${r.units} ≠ 발주DB 입수 ${entry.units}`, loc);
     if (entry.bulk != null && !!entry.bulk !== bulk) add(c6, 'fail', `${ch} ${o.rn}행: 박스/벌크 구분 불일치(상세상품 '${sans}')`, loc);
