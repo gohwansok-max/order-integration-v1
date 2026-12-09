@@ -118,6 +118,7 @@ function parseCafe24(out, grid, h) {
     });
   }
   out.rowCount = out.rows.length;
+  out.check = fileCheck(out);
 }
 const normZip = (t, warns) => {
   if (/^\d{4}$/.test(t)) { warns.push('우편번호 4자리 → 앞자리 0 보정(확인 권장)'); return '0' + t; }
@@ -199,6 +200,7 @@ async function readXlsxFile(out, bytes, ctx) {
   out.sheetVendor = [...vendorNames][0] || null;
   if (vendorNames.size > 1) out.warnings.push('시트별 거래처명이 다름: ' + [...vendorNames].join(', '));
   out.rowCount = out.rows.length;
+  out.check = fileCheck(out);
   void ctx;
   return out;
 }
@@ -233,7 +235,12 @@ function parseVendorSheet(out, f) {
     if (r <= f.h.row) continue;
     const w = [];
     const name = unEsc(txt(get(row, 'name')));
-    if (!name) continue;
+    if (!name) {
+      // 품명은 비었는데 받는 사람·주소·수량이 있으면 주문 행이 빠진 것일 수 있어 기록한다(합계·빈 줄은 제외)
+      const looks = [txt(get(row, 'recipient')), txt(get(row, 'addr')), txt(get(row, 'qty'))].filter(Boolean).length;
+      if (looks >= 2 && !/합계|총계|소계/.test(txt(get(row, 'no')) + txt(get(row, 'recipient')))) (out.skippedRows ??= []).push({ sheet: f.sh.name, row: r });
+      continue;
+    }
     if (kind === 'template') {
       const no = get(row, 'no');
       if (no && no.kind === 'text' && /합계|총|계/.test(no.text)) continue; // 합계 행
@@ -288,3 +295,20 @@ export function identifyVendor(parsed, vendors) {
 }
 
 export { toSerial };
+
+// 업로드 직후 파일 점검: 행 수 대조, 같은 줄 중복, 수량 이상. 개인정보는 쓰지 않고 시트명·행 번호·개수만 돌려준다.
+export function fileCheck(p) {
+  const items = [];
+  const sk = p.skippedRows || [];
+  if (sk.length) items.push({ level: 'bad', code: 'skipped', text: `품명이 비어 읽지 못한 행 ${sk.length}건(받는 사람·주소·수량은 있음): ${sk.slice(0, 8).map(x => `${x.sheet ? x.sheet + ' ' : ''}${x.row}행`).join(', ')}${sk.length > 8 ? ' …' : ''} — 원본 엑셀에서 품명을 확인하세요` });
+  const seen = new Map();
+  for (const r of p.rows) {
+    const key = [r.orderNo, r.itemNo, r.name, r.option, r.recipient, r.addr, r.orderNo ? '' : r.qty].join('\u0001');
+    (seen.get(key) || seen.set(key, []).get(key)).push(r);
+  }
+  const dups = [...seen.values()].filter(a => a.length > 1);
+  if (dups.length) items.push({ level: 'warn', code: 'dup', text: `같은 주문번호·품명·받는 사람·주소가 반복된 줄 ${dups.length}묶음(${dups.reduce((a, x) => a + x.length, 0)}행): ${dups.slice(0, 4).map(a => a.map(x => `${x.src.sheet ? x.src.sheet + ' ' : ''}${x.src.row}행`).join('·')).join(', ')} — 진짜 2건이 아니라면 하나를 빼야 해요` });
+  const odd = p.rows.filter(r => r.qty == null || !(r.qty > 0) || !Number.isInteger(r.qty) || r.qty > 1000);
+  if (odd.length) items.push({ level: 'bad', code: 'qty', text: `수량이 비었거나 0·소수·1000 초과인 행 ${odd.length}건: ${odd.slice(0, 8).map(x => `${x.src.sheet ? x.src.sheet + ' ' : ''}${x.src.row}행`).join(', ')}${odd.length > 8 ? ' …' : ''}` });
+  return { read: p.rows.length, items };
+}

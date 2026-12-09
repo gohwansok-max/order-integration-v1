@@ -73,6 +73,14 @@ await t('미드밀형 발주서(받는고객·받는핸드폰·받는주소·품
   ok(p.sheetsSkipped.includes('상품코드'), '상품코드 시트는 건너뜀');
   const r = p.rows[1]; eq(r.recipient, '가상고객2'); eq(r.qty, 2); eq(r.phone, '01000000002'); eq(r.zip, '48000'); ok(/가상제품 B/.test(r.name), '품명');
 });
+await t('파일 점검: 깨끗한 파일은 통과, 문제 파일은 빠진 행·중복·수량 이상을 행 번호로 알림', async () => {
+  const rd = async f => readInput({ name: path.basename(f), bytes: new Uint8Array(fs.readFileSync(path.join(here, '..', f))) }, { yearRef: 2026 });
+  const ok1 = await rd('examples/가상미드밀_발주서_261209.xlsx'); eq(ok1.check.items.length, 0, '정상 파일은 지적 없음'); eq(ok1.check.read, 3);
+  const bad = await rd('examples/가상미드밀_점검문제_261209.xlsx'); const code = c => bad.check.items.find(i => i.code === c);
+  ok(code('skipped') && /발주서 7행/.test(code('skipped').text), '품명이 빈 행 7행'); ok(code('dup') && /2묶음|1묶음/.test(code('dup').text), '중복 줄');
+  ok(code('qty') && /2건/.test(code('qty').text) && /5행/.test(code('qty').text) && /6행/.test(code('qty').text), '수량 0·소수');
+  ok(!/가상고객/.test(JSON.stringify(bad.check)), '점검 결과에 개인정보(이름) 없음');
+});
 await t('양식 템플릿의 보조 시트(발주월)는 건너뜀', () => ok(parsed['가상업체A_발주서_261207.xlsx'].sheetsSkipped.includes('발주월'), '건너뜀 목록'));
 await t('송장 샘플에서 송하인 읽기', () => eq(parsed['가상_B-type샘플.xlsx'].sender.name, '가상송하인(유)'));
 await t('공구는 설정한 거래처만, 나머지는 위탁사', () => {

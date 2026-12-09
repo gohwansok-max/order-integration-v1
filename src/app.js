@@ -181,6 +181,13 @@ function dropzone() {
 
 const KIND = { base: ['기준 발주통합', 'ok'], cafe24: ['카페24 CSV', 'ok'], vendor: ['거래처 발주서', 'ok'], 'invoice-sample': ['송장 샘플', 'ok'], unknown: ['분류 불가', 'bad'], error: ['읽기 실패', 'bad'] };
 
+// 업로드 직후 파일 점검 결과(행 수·중복·수량). 문제가 없으면 통과 한 줄.
+function checkLines(p) {
+  const c = p.check; if (!c) return [];
+  if (!c.items.length) return [`✅ 파일 점검 통과: ${fmt(c.read)}행 읽음 · 빠진 행·중복·수량 이상 없음`];
+  return [`🔎 파일 점검: ${fmt(c.read)}행 읽음`, ...c.items.map(i => `${i.level === 'bad' ? '❌' : '⚠'} ${i.text}`)];
+}
+
 function paneFiles(pane) {
   pane.append(h('div', { class: 'card' }, h('h2', {}, '1. 파일 투입'),
     h('p', { class: 'muted' }, '파일명만 믿지 않고 시트·헤더로 분류합니다. 알 수 없는 양식은 자동 분류하지 않고 표시합니다.'), dropzone()));
@@ -196,6 +203,7 @@ function paneFiles(pane) {
     else if (stat?.status === 'held-file') detail.push('⚠ ' + stat.note);
     else if (p.reason) detail.push('⚠ ' + p.reason);
     if (p.sheetsSkipped?.length) detail.push(`건너뛴 시트: ${p.sheetsSkipped.join(', ')}`);
+    if (p.check) detail.push(...checkLines(p));
     const td = h('td', {}, detail.map(d => h('div', {}, d)));
     if (stat?.status === 'held-file' && state.learn) {
       const sel = h('select', { onchange: e => { state.decisions.vendor[p.hash] = e.target.value; rebuild(); render(); } },
@@ -347,7 +355,7 @@ function paneConvert(pane) {
     h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '채널', '거래처', '읽음', '변환', '보류', '상태'].map(t => h('th', { class: ['읽음', '변환', '보류'].includes(t) ? 'n' : '' }, t)))),
       h('tbody', {}, P.fileStats.filter(s => !['base', 'sample'].includes(s.status)).map(s => h('tr', {}, h('td', {}, s.name), h('td', {}, s.channel || ''), h('td', {}, s.vendor || ''),
         h('td', { class: 'n' }, s.read == null ? '미확정' : fmt(s.read)), h('td', { class: 'n' }, fmt(s.converted)), h('td', { class: 'n' }, fmt(s.held)),
-        h('td', {}, h('span', { class: `tag ${s.status === 'ok' ? 'ok' : 'warn'}` }, { ok: '정상', duplicate: '중복', 'held-file': '거래처 확인', unclassified: '분류 불가', skipped: '제외' }[s.status] || s.status), s.note ? h('div', { class: 'muted' }, s.note) : null, s.diag?.length ? h('ul', { class: 'muted' }, s.diag.map(t => h('li', {}, t))) : null))))))));
+        h('td', {}, h('span', { class: `tag ${s.status === 'ok' ? 'ok' : 'warn'}` }, { ok: '정상', duplicate: '중복', 'held-file': '거래처 확인', unclassified: '분류 불가', skipped: '제외' }[s.status] || s.status), s.note ? h('div', { class: 'muted' }, s.note) : null, s.diag?.length ? h('ul', { class: 'muted' }, s.diag.map(t => h('li', {}, t))) : null, (() => { const pf = state.files.find(f => f.parsed.hash === s.hash)?.parsed; return pf?.check?.items.length ? h('ul', { class: 'muted' }, checkLines(pf).slice(1).map(t => h('li', {}, t))) : null; })()))))))));
   const chRows = CHANNELS.map(ch => h('tr', {}, h('td', {}, ch), h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].rows)), h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].qty)),
     h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].pcs)), h('td', { class: 'n' }, fmt(P.holds.filter(x => x.channel === ch).length))));
   pane.append(h('div', { class: 'card' }, h('h3', {}, '채널별'), h('table', {}, h('thead', {}, h('tr', {}, ...['채널', '행', '수량', '수량(알)', '보류'].map((t, i) => h('th', { class: i ? 'n' : '' }, t)))), h('tbody', {}, chRows)),
