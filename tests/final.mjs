@@ -11,7 +11,7 @@ import { verifyBundle } from '../src/verify.js';
 import { makeInvoiceXlsx } from '../src/invoice.js';
 import { makePackingXlsx } from '../src/pack.js';
 import { readZip, entryText } from '../src/zip.js';
-import { toSerial } from '../src/util.js';
+import { toSerial, squash } from '../src/util.js';
 import { SETTINGS } from '../src/settings.js';
 import { parseComposition, suggestItem, checkNewItem } from '../src/newitems.js';
 import { checkPromo, addPromo, promoActive } from '../src/fixes.js';
@@ -403,6 +403,27 @@ await t('위탁사 행사: 기간 안이면 행사 단가, 기간 밖이면 원�
   d.promo[0].from = d.promo[0].to = '2000-01-01';
   const E2 = applyFixes(learn, [f], d, OUT_DATE);
   eq(E2.learn.vendors.get(v.norm).entries.get(key).price, learn.vendors.get(v.norm).entries.get(key).price, '기간 밖이면 원래 단가');
+});
+
+console.log('\n수량 배수 규칙(거래처 품명 → 주문수량 × N)');
+await t('규칙에 맞는 품명만 주문수량×2 로 변환, 수량(알)·검증 일관, 다른 품명은 그대로', async () => {
+  const f = P['가상업체B_코엔에프유한회사_20261207.xlsx'];
+  const d = await cleanDecisions([f]);
+  const base = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d });
+  const rows0 = ['위탁사', '공구'].flatMap(ch => base.rows[ch]).filter(r => r._src.file === f.name); ok(rows0.length >= 2, '변환 행');
+  const target = f.rows.find(r => r.name && r.qty > 0); const vname = rows0[0].구매처;
+  const saved = SETTINGS.qtyRules; SETTINGS.qtyRules = [{ vendor: vname.slice(0, 3), name: target.name, mult: 2, why: '2병 기본 구성' }];
+  try {
+    const plan = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+    const rows = ['위탁사', '공구'].flatMap(ch => plan.rows[ch]).filter(r => r._src.file === f.name);
+    for (const r of rows) {
+      const src = f.rows.find(x => x.src.row === r._src.row), hit = squash(src.name).includes(squash(target.name));
+      eq(r.수량, src.qty * (hit ? 2 : 1), `원본 ${src.qty}`);
+      if (hit) ok(r._notes.some(n => /수량 ×2\(2병 기본 구성\)/.test(n)), '비고');
+    }
+    const F = await runFinal({ learn, plan, files: [f], ctx: { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() } });
+    for (const id of ['items', 'settle', 'workbook']) eq(chk(F.result, id).items.filter(i => i.level === 'fail').length, 0, id);
+  } finally { SETTINGS.qtyRules = saved; }
 });
 
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);

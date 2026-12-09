@@ -212,6 +212,12 @@ export function buildPlan(learn, files, opt) {
       if (r.giftOrExtra) { holdRow(f, st, ch, r, `사은품/추가구성 포함(${r.giftOrExtra}) — 구성 확인 필요`); continue; }
       const res = resolve(f, r, index, idx.online, holdId);
       if (!res.ok) { holdRow(f, st, ch, r, res.reason, { suggest: res.suggest }); continue; }
+      // 수량 배수 규칙(설정): 구성을 화면에서 직접 나눈 행(multi)에는 적용하지 않는다
+      const rule = dec.multi?.[holdId] ? null : (SETTINGS.qtyRules || []).find(x => squash(vendor.name).includes(squash(x.vendor)) && squash(r.name).includes(squash(x.name)));
+      if (rule && res.lines.length === 1) {
+        res.lines = res.lines.map(l => ({ ...l, mult: l.mult * rule.mult }));
+        res.notes = [...res.notes, `수량 ×${rule.mult}(${rule.why}): 주문수량 ${r.qty} → ${r.qty * rule.mult}`];
+      }
       let bad = null;
       const made = res.lines.map(l => {
         const e = l.entry, qty = r.qty * l.mult;
