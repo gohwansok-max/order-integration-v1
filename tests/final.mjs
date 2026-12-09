@@ -13,6 +13,9 @@ import { makePackingXlsx } from '../src/pack.js';
 import { readZip, entryText } from '../src/zip.js';
 import { toSerial } from '../src/util.js';
 import { SETTINGS } from '../src/settings.js';
+import { parseComposition, suggestItem, checkNewItem } from '../src/newitems.js';
+import { checkPromo, addPromo, promoActive } from '../src/fixes.js';
+import { checkDbEdit, setDbEdit, setFeeEdit, countDbEdits } from '../src/fixes.js';
 import { applyFixes, fixKind, checkFix, setFix } from '../src/fixes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -314,6 +317,92 @@ await t('처음 보는 판매처 → 수수료율 입력으로 변환(정산가 
   const r = plan.rows.온라인.find(x => x._src.row === 2); ok(r && r.fee === 0.07, '수수료율 7% 반영');
   const F = await runFinal({ learn: E.learn, plan, files: E.files, ctx: { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() } });
   eq(chk(F.result, 'settle').items.filter(i => i.level === 'fail').length, 0, '정산 대조');
+});
+
+console.log('\n신제품 추가 + 구성 나누기(세트 한 줄 → 3품목)');
+await t('구성 문구 해석: 블랙20+헤이즐넛20 + 디카페인20 → 3칸, 이름 초안', () => {
+  const c = parseComposition('구성=블랙20+ 헤이즐넛20 + 디카페인20');
+  eq(c.map(x => [x.name, x.n]), [['블랙', 20], ['헤이즐넛', 20], ['디카페인', 20]]);
+  eq(suggestItem(c[0], { bulk: true }).sans, '벌크-20블랙'); eq(suggestItem(c[1], { bulk: false }).sans, '헤이즐넛20개입');
+  eq(parseComposition('유자차').length, 0, '구성이 아니면 빈 배열');
+  ok(!checkNewItem({ sans: '', product: 'x', units: 20, bulk: true }).ok && !checkNewItem({ sans: '벌크-20블랙', product: 'x', units: 0, bulk: true }).ok, '잘못된 입력 거부');
+  ok(checkNewItem({ sans: '블랙20개입', product: 'x', units: 20 }).item.bulk === false && checkNewItem({ sans: '벌크-20블랙', product: 'x', units: 20 }).item.bulk === true, '박스/벌크는 이름으로 판단');
+  ok(!checkNewItem({ sans: '벌크-20블랙', product: 'x', units: 20, bulk: true }, new Set(['벌크-20블랙'])).ok, '중복 거부');
+});
+await t('신제품 3개를 화면에서 추가해 한 줄을 3줄로 나누면 변환되고 최종 검증(품목·정산)이 통과', async () => {
+  const vf = P['가상업체A_발주서_261207.xlsx'];
+  const f = edit(vf, r => { if (r.src.row === vf.rows[0].src.row) { r.name = '벌크 60개 아메리카노 블랙 + 헤이즐넛 + 디카페인 가상'; r.option = '구성=블랙20+헤이즐넛20 + 디카페인20'; r.qty = 1; r.priceHint = null; } }, 'n');
+  const target = f.rows[0].src.row;
+  const d = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {}, newItems: {}, multi: {} };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d });
+  const h0 = p0.holds.find(x => x.src.row === target); ok(h0, '세트 보류가 생겨야 함');
+  for (const [sans, price] of [['벌크-20블랙', 1000], ['벌크-20헤이즐넛', 1100], ['벌크-20디카페인', 1200]]) {
+    const c = checkNewItem({ sans, product: sans.replace(/^벌크-\d+/, ''), units: 20, bulk: true, price }, new Set());
+    ok(c.ok, c.msg); d.newItems[c.item.key] = c.item;
+  }
+  d.multi[h0.id] = Object.keys(d.newItems).map(key => ({ key, mult: 1 }));
+  const plan = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  ok(!plan.holds.some(x => x.src.row === target), '보류 해소');
+  const got = ['온라인', '위탁사', '공구'].flatMap(ch => plan.rows[ch]).filter(r => r._src.row === target);
+  eq(got.map(r => [r.수량, r.units, r.price]), [[1, 20, 1000], [1, 20, 1100], [1, 20, 1200]]);
+  ok(got.every(r => r._notes.some(n => /신규 품목 직접 추가/.test(n)) && r._priceSrc === 'user'), '신규 품목·단가 출처 기록');
+  const ctx = { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() };
+  const F = await runFinal({ learn, plan, files: [f], ctx });
+  for (const id of ['items', 'settle', 'workbook', 'trace']) eq(chk(F.result, id).items.filter(i => i.level === 'fail').length, 0, id);
+  const noApp = await runFinal({ learn, plan, files: [f], ctx: { ...ctx, approvals: { settlement: true, priceDiff: false } } });
+  ok(chk(noApp.result, 'settle').items.some(i => i.level === 'review' && /직접 입력한 값/.test(i.msg)), '단가 승인 전에는 확인 필요');
+});
+
+console.log('\n2단계 기준 수정(행사 단가·입수·수수료율을 화면에서 고침)');
+await t('거래처 품목 단가 수정 → 변환·정산·최종 검증에 같은 값 적용, 원본 학습값은 불변', async () => {
+  const f = P['가상업체A_발주서_261207.xlsx'];
+  const d0 = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {}, newItems: {}, multi: {}, dbEdit: { vendor: {}, online: {}, fee: {} } };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d0 });
+  const row = ['온라인', '위탁사', '공구'].flatMap(ch => p0.rows[ch]).find(r => r.채널 !== '온라인' && r._priceSrc === 'db'); ok(row, '단가를 DB에서 가져온 위탁사 행');
+  const v = [...learn.vendors.values()].find(x => x.name === row.구매처);
+  const key = [...v.entries.keys()].find(k => v.entries.get(k).sans === row.상세상품.replace(/^\[[^\]]+\]/, '')); ok(key, '품목 키');
+  ok(!checkDbEdit({ price: '-3' }).ok && !checkDbEdit({ units: '1.5' }).ok && !checkDbEdit({}).ok, '잘못된 값 거부');
+  const c = checkDbEdit({ price: '777', product: row.제품명 }); ok(c.ok, c.msg);
+  const d = JSON.parse(JSON.stringify(d0)); setDbEdit(d, 'vendor', key, c.patch, v.norm); eq(countDbEdits(d), 1);
+  const before = v.entries.get(key).price;
+  const E = applyFixes(learn, [f], d);
+  eq(learn.vendors.get(v.norm).entries.get(key).price, before, '원본 학습값 불변');
+  const plan = buildPlan(E.learn, E.files, { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  const got = ['위탁사', '공구'].flatMap(ch => plan.rows[ch]).filter(r => r._src.row === row._src.row && r.상세상품 === row.상세상품);
+  ok(got.length && got.every(r => r.price === 777 && r._notes.some(n => /기준 수정\(화면\)/.test(n))), '수정 단가 777 반영 + 비고');
+  const F = await runFinal({ learn: E.learn, plan, files: E.files, ctx: { decisions: d, outDate: OUT_DATE, invoiceChannels: ['온라인', '위탁사', '공구'], mergeSamePerson: false, sender: SENDER, approvals: APPROVED, packAck: {}, shipped: new Set() } });
+  for (const id of ['items', 'settle', 'workbook']) eq(chk(F.result, id).items.filter(i => i.level === 'fail').length, 0, id);
+});
+await t('구매처 수수료율 수정 → 온라인 정산가에 반영', async () => {
+  const f = P['가상_카페24.csv'];
+  const d = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {}, newItems: {}, multi: {}, dbEdit: { vendor: {}, online: {}, fee: {} } };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d });
+  const r0 = p0.rows.온라인[0]; setFeeEdit(d, r0.구매처, 0.123);
+  const E = applyFixes(learn, [f], d);
+  const plan = buildPlan(E.learn, E.files, { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  ok(plan.rows.온라인.filter(r => r.구매처 === r0.구매처).every(r => r.fee === 0.123), '수수료율 12.3% 반영');
+  ok(learn.online.fees.get(r0.구매처) !== 0.123, '원본 학습값 불변');
+});
+
+console.log('\n행사·프로모션(기간 + 할인가)');
+await t('위탁사 행사: 기간 안이면 행사 단가, 기간 밖이면 원래 단가', async () => {
+  const f = P['가상업체A_발주서_261207.xlsx'];
+  const d0 = { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {}, newItems: {}, multi: {}, dbEdit: { vendor: {}, online: {}, fee: {} }, promo: [] };
+  const p0 = buildPlan(learn, [f], { outDate: OUT_DATE, decisions: d0 });
+  const row = ['위탁사', '공구'].flatMap(ch => p0.rows[ch]).find(r => r._priceSrc === 'db'); ok(row, '단가 DB 행');
+  const v = [...learn.vendors.values()].find(x => x.name === row.구매처);
+  const key = [...v.entries.keys()].find(k => v.entries.get(k).sans === row.상세상품.replace(/^\[[^\]]+\]/, ''));
+  ok(!checkPromo({ scope: 'vendor', owner: v.norm, key, from: '2026-12-10', to: '2026-12-01', price: 500 }).ok, '종료일<시작일 거부');
+  ok(!checkPromo({ scope: 'vendor', owner: v.norm, key, from: '2026-12-01', to: '2026-12-31', price: 0 }).ok, '0원 거부');
+  const d = d0; const c = checkPromo({ scope: 'vendor', owner: v.norm, key, from: '1900-01-01', to: '2999-12-31', price: 555, label: '블프' }); ok(c.ok, c.msg);
+  addPromo(d, c.promo); ok(promoActive(d.promo[0], OUT_DATE), '기간 안');
+  const E = applyFixes(learn, [f], d, OUT_DATE);
+  const plan = buildPlan(E.learn, E.files, { outDate: OUT_DATE, decisions: d, invoiceChannels: ['온라인', '위탁사', '공구'] });
+  const got = ['위탁사', '공구'].flatMap(ch => plan.rows[ch]).filter(r => r._src.row === row._src.row && r.상세상품 === row.상세상품);
+  ok(got.length && got.every(r => r.price === 555 && r._notes.some(n => /행사가 적용\(블프\)/.test(n))), '행사 단가 555 + 비고');
+  d.promo[0].from = d.promo[0].to = '2000-01-01';
+  const E2 = applyFixes(learn, [f], d, OUT_DATE);
+  eq(E2.learn.vendors.get(v.norm).entries.get(key).price, learn.vendors.get(v.norm).entries.get(key).price, '기간 밖이면 원래 단가');
 });
 
 console.log(`\n결과: ${pass} 통과 / ${fail} 실패`);

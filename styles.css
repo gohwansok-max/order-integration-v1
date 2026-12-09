@@ -55,3 +55,12 @@ details { margin: 6px 0; } summary { cursor: pointer; font-weight: 600; }
 .fixbox { margin-top: 6px; padding: 6px 8px; border: 1px dashed #8aa; border-radius: 6px; background: #f6fbff; }
 .fixbox input { max-width: 150px; }
 .fixbox .note { margin: 4px 0 0; }
+.compslot { margin: 6px 0; padding: 4px 0; border-top: 1px solid #dde; }
+.compslot input[type=number] { max-width: 70px; }
+.newitem { margin: 6px 0; padding: 6px 8px; border: 1px solid #8aa; border-radius: 6px; background: #fffef5; }
+.newitem .f { display: inline-block; margin-right: 8px; }
+.dbsec { margin: 6px 0; border: 1px solid #dde; border-radius: 6px; padding: 4px 8px; }
+.dbsec > summary { cursor: pointer; padding: 4px 0; }
+.dbsec input[type=search] { width: 260px; margin: 4px 0; }
+tr.edited td { background: #fff8e6; }
+tr.editing td { background: #eef6ff; }

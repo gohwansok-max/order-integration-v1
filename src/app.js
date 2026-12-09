@@ -7,7 +7,9 @@ import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
 import { toSerial, fromSerial, pad2, squash } from './util.js';
 import { SETTINGS } from './settings.js';
-import { applyFixes, fixKind, checkFix, setFix, clearFix } from './fixes.js';
+import { parseComposition, suggestItem, checkNewItem, toEntry, multiReady } from './newitems.js';
+import { checkDbEdit, setDbEdit, clearDbEdit, setFeeEdit, countDbEdits } from './fixes.js';
+import { applyFixes, fixKind, checkFix, setFix, clearFix, promoList, promoActive, checkPromo, addPromo, removePromo } from './fixes.js';
 import { explain, explainHold, groupProblems, PLAIN_CHECK, STATUS_PLAIN } from './plain.js';
 
 const $ = s => document.querySelector(s);
@@ -39,7 +41,8 @@ const state = {
   step: 'files', busy: null,
   base: null, learn: null, learnError: null,
   files: [], plan: null,
-  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {} },
+  decisions: { vendor: {}, manual: {}, accept: {}, skipFile: {}, excludeRow: {}, fix: {}, newItems: {}, multi: {}, dbEdit: { vendor: {}, online: {}, fee: {} }, promo: [] },
+  slots: {}, newDraft: null, editing: null, openDb: new Set(),
   outDate: toSerial(today.getFullYear(), today.getMonth() + 1, today.getDate()),
   weekOverride: null,
   sender: { name: SETTINGS.senderName, phone: '', zip: '', addr: '' },
@@ -132,7 +135,7 @@ async function runLearn() {
 }
 
 // 화면에서 직접 입력한 값(decisions.fix)을 얹은 사본. 변환과 최종 검증이 항상 같은 사본을 쓴다.
-const eff = () => applyFixes(state.learn, state.files.map(f => f.parsed), state.decisions);
+const eff = () => applyFixes(state.learn, state.files.map(f => f.parsed), state.decisions, state.outDate);
 
 function rebuild() {
   if (!state.learn) { state.plan = null; state.final = null; return; }
@@ -213,6 +216,65 @@ function paneFiles(pane) {
   if (!state.base) pane.append(h('div', { class: 'note warn' }, '기준이 될 발주통합 XLSX(발주DB·상품마스터 시트 포함)가 아직 없습니다.'));
 }
 
+// ── 2단계: 거래처별 발주DB 내용 보기 + 기준 수정 ─────────────────────────
+// 학습된 품목(제품명·입수·단가)과 구매처 수수료율을 화면에서 고칠 수 있다. 고친 값은 이번 작업에서만 쓰이고(원본 발주통합은 그대로),
+// 변환·최종 검증이 같은 값을 쓴다. 결과 파일 비고에 "기준 수정(화면)"으로 남는다.
+function dbEntryTable(entries, scope, vendorNorm) {
+  const edited = k => (scope === 'vendor' ? state.decisions.dbEdit.vendor[vendorNorm]?.[k] : state.decisions.dbEdit.online[k]) || null;
+  const rows = [...entries.values()].sort((a, b) => (a.product || '').localeCompare(b.product || '') || a.sans.localeCompare(b.sans)).map(e => {
+    const ed = edited(e.key), id = `${scope}|${vendorNorm || ''}|${e.key}`, editing = state.editing === id;
+    const val = (f, o) => ed?.[f] ?? o;
+    const was = (f, o, unit = '') => (ed && ed[f] != null && ed[f] !== o ? h('div', { class: 'muted' }, `✏️ 원래 ${o ?? '없음'}${unit}`) : null);
+    if (editing) {
+      const ip = { product: h('input', { type: 'text', value: String(val('product', e.product) || ''), size: 14, 'aria-label': '제품명' }),
+        units: h('input', { type: 'number', min: '1', value: String(val('units', e.units) ?? ''), 'aria-label': '입수' }),
+        price: h('input', { type: 'number', min: '1', value: String(val('price', e.price) ?? ''), 'aria-label': '단가' }) };
+      const msg = h('div', { class: 'muted' }, '고친 값은 이번 작업에서만 쓰여요(원본 발주통합은 그대로).');
+      const row = h('tr', { class: 'editing' }, h('td', {}, ip.product), h('td', {}, e.detail), h('td', {}, e.bulk ? '벌크' : '박스'), h('td', {}, ip.units), h('td', {}, ip.price), h('td', { class: 'n' }, fmt(e.count)),
+        h('td', {}, h('button', { onclick: () => {
+          const c = checkDbEdit({ product: ip.product.value, units: ip.units.value, price: ip.price.value });
+          if (!c.ok) { msg.textContent = c.msg; msg.className = 'note bad'; return; }
+          const patch = {}; for (const [f, v] of Object.entries(c.patch)) if (v !== e[f]) patch[f] = v;
+          if (Object.keys(patch).length) { setDbEdit(state.decisions, scope, e.key, patch, vendorNorm); log(`기준 수정: ${e.sans}`); } else if (ed) clearDbEdit(state.decisions, scope, e.key, vendorNorm);
+          state.editing = null; rebuild(); render();
+        } }, '저장'), ' ', h('button', { class: 'ghost', onclick: () => { state.editing = null; render(); } }, '취소'), msg));
+      return row;
+    }
+    return h('tr', { class: ed ? 'edited' : '', 'data-q': `${e.product} ${e.detail}`.toLowerCase() }, h('td', {}, val('product', e.product), was('product', e.product)), h('td', {}, e.detail), h('td', {}, e.bulk ? '벌크' : '박스'),
+      h('td', { class: 'n' }, val('units', e.units) ?? '-', was('units', e.units)), h('td', { class: 'n' }, val('price', e.price) != null ? fmt(val('price', e.price)) : '-', was('price', e.price, '원')),
+      h('td', { class: 'n' }, fmt(e.count)),
+      h('td', {}, h('button', { class: 'ghost', onclick: () => { state.editing = id; render(); } }, '✏️ 수정'), ed ? [' ', h('button', { class: 'ghost', onclick: () => { clearDbEdit(state.decisions, scope, e.key, vendorNorm); rebuild(); render(); } }, '되돌리기')] : null));
+  });
+  const q = h('input', { type: 'search', placeholder: '제품명·상세상품 검색', 'aria-label': '품목 검색', oninput: ev => { const t = ev.target.value.trim().toLowerCase(); for (const tr of tb.querySelectorAll('tr[data-q]')) tr.hidden = !!t && !tr.dataset.q.includes(t); } });
+  const tb = h('tbody', {}, rows);
+  return h('div', {}, q, h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['제품명(유형)', '상세상품', '구분', '입수', '단가(원)', '사용 횟수', '기준 수정'].map((t, i) => h('th', { class: i > 2 && i < 6 ? 'n' : '' }, t)))), tb)));
+}
+
+function feeTable(L) {
+  const ed = state.decisions.dbEdit.fee;
+  const rows = [...L.online.fees.entries()].sort().map(([route, rate]) => {
+    const id = `fee|${route}`, cur = ed[route] ?? rate;
+    if (state.editing === id) {
+      const inp = h('input', { type: 'number', step: '0.1', min: '0', value: String(+(cur * 100).toFixed(2)), 'aria-label': '수수료율(%)' });
+      const msg = h('span', { class: 'muted' }, ' % (예: 6)');
+      return h('tr', {}, h('td', {}, route || '(비어 있음)'), h('td', {}, inp, msg), h('td', {}, h('button', { onclick: () => {
+        const v = Number(inp.value);
+        if (!(v > 0 && v < 50)) { msg.textContent = ' 0보다 크고 50 미만(%)으로 입력하세요'; msg.className = 'note bad'; return; }
+        if (Math.abs(v / 100 - rate) < 1e-9) clearDbEdit(state.decisions, 'fee', route); else setFeeEdit(state.decisions, route, v / 100);
+        state.editing = null; rebuild(); render();
+      } }, '저장'), ' ', h('button', { class: 'ghost', onclick: () => { state.editing = null; render(); } }, '취소')));
+    }
+    return h('tr', { class: ed[route] != null ? 'edited' : '' }, h('td', {}, route || '(비어 있음)'), h('td', { class: 'n' }, `${(cur * 100).toFixed(1)}%`, ed[route] != null ? h('div', { class: 'muted' }, `✏️ 원래 ${(rate * 100).toFixed(1)}%`) : null),
+      h('td', {}, h('button', { class: 'ghost', onclick: () => { state.editing = id; render(); } }, '✏️ 수정'), ed[route] != null ? [' ', h('button', { class: 'ghost', onclick: () => { clearDbEdit(state.decisions, 'fee', route); rebuild(); render(); } }, '되돌리기')] : null));
+  });
+  return h('table', {}, h('thead', {}, h('tr', {}, ...['구매처', '수수료율', '기준 수정'].map(t => h('th', {}, t)))), h('tbody', {}, rows));
+}
+
+function dbSection(title, summaryExtra, id, body) {
+  return h('details', { class: 'dbsec', open: state.openDb.has(id), ontoggle: ev => { ev.target.open ? state.openDb.add(id) : state.openDb.delete(id); } },
+    h('summary', {}, h('b', {}, title), summaryExtra ? h('span', { class: 'muted' }, ` ${summaryExtra}`) : null), body);
+}
+
 function paneLearn(pane) {
   const c = h('div', { class: 'card' }, h('h2', {}, '2. 발주DB 학습'));
   pane.append(c);
@@ -224,12 +286,52 @@ function paneLearn(pane) {
     h('div', { class: 'stat' }, h('b', {}, String(L.stats.vendors)), '거래처'),
     h('div', { class: 'stat' }, h('b', {}, String(L.stats.onlineDetails)), '온라인 상세상품'),
     h('div', { class: 'stat' }, h('b', {}, String(L.feeRates.size)), '구매처 수수료율')));
+  const nEdit = countDbEdits(state.decisions);
+  if (nEdit) c.append(h('div', { class: 'note warn' }, `✏️ 화면에서 고친 기준 ${nEdit}건이 적용 중이에요(원본 발주통합은 그대로). `,
+    h('button', { class: 'ghost', onclick: () => { state.decisions.dbEdit = { vendor: {}, online: {}, fee: {} }; state.editing = null; rebuild(); render(); } }, '모두 되돌리기')));
+  c.append(h('p', { class: 'muted' }, '거래처를 누르면 그 거래처의 제품 유형·상세상품·입수·단가가 나와요. [✏️ 수정]으로 행사 단가 등 기준을 이번 작업에 한해 바꿀 수 있어요. 온라인 행사가(개당 판매가)는 3단계의 행사가 입력에서 넣어요.'));
   const gg = [...L.vendors.values()].map(v => ({ v, ch: SETTINGS.gonggu.some(g => v.norm.includes(g.replace(/\s/g, ''))) ? '공구' : '위탁사' }));
-  c.append(h('h3', {}, '거래처 구분 (설정: 공구 = ' + SETTINGS.gonggu.join(', ') + ')'),
-    h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['거래처', '구분', '태그', '학습 품목', 'DB 행'].map(t => h('th', {}, t)))),
-      h('tbody', {}, gg.map(({ v, ch }) => h('tr', {}, h('td', {}, v.name), h('td', {}, h('span', { class: `tag ${ch === '공구' ? 'warn' : ''}` }, ch), v.channel !== ch ? h('span', { class: 'muted' }, ` (DB에는 ${v.channel})`) : null),
-        h('td', {}, v.tag ? `[${v.tag}]` : '-'), h('td', { class: 'n' }, v.entries.size), h('td', { class: 'n' }, fmt(v.rows))))))));
+  c.append(promoCard(L));
+  c.append(h('h3', {}, '거래처별 내용 (설정: 공구 = ' + SETTINGS.gonggu.join(', ') + ')'));
+  for (const { v, ch } of gg) {
+    const n = Object.keys(state.decisions.dbEdit.vendor[v.norm] || {}).length;
+    c.append(dbSection(`${v.name}`, `· ${ch}${v.channel !== ch ? `(DB에는 ${v.channel})` : ''} · 태그 ${v.tag ? `[${v.tag}]` : '-'} · 품목 ${v.entries.size}종 · DB ${fmt(v.rows)}행${n ? ` · ✏️ 수정 ${n}건` : ''}`, `v|${v.norm}`, dbEntryTable(v.entries, 'vendor', v.norm)));
+  }
+  c.append(h('h3', {}, '온라인'));
+  c.append(dbSection('온라인 상세상품', `· ${L.online.entries.size}종`, 'online', dbEntryTable(L.online.entries, 'online', '')));
+  c.append(dbSection('구매처 수수료율', `· ${L.online.fees.size}곳`, 'fees', feeTable(L)));
   c.append(h('p', { class: 'muted' }, '입력 영역: ' + CHANNELS.map(ch => `${ch} ${L.tabs[ch].dataStart}행~ (현재 ${L.tabs[ch].existing}행, ${Number.isFinite(L.tabs[ch].capacity) ? `서식 ${L.tabs[ch].capacity}행, ${L.tabs[ch].extend?.ok ? '넘으면 하단 영역을 밀어 자동 확장' : '확장 불가 — ' + (L.tabs[ch].extend?.blockers?.[0] || '')}` : '제한 없음'})`).join(' · ')));
+}
+
+// 행사·프로모션: 품목을 드롭다운으로 고르고 기간과 할인가를 넣으면, 발주일(온라인은 주문일)이 기간 안일 때만 그 가격을 쓴다.
+function promoCard(L) {
+  const opts = [];
+  for (const v of L.vendors.values()) for (const e of v.entries.values()) opts.push({ id: `vendor|${v.norm}|${e.key}`, scope: 'vendor', owner: v.norm, key: e.key, text: `[${v.name}] ${e.detail || e.sans} (단가 ${e.price == null ? '-' : fmt(e.price)}원)` });
+  for (const e of L.online.entries.values()) opts.push({ id: `online||${e.key}`, scope: 'online', owner: '', key: e.key, text: `[온라인] ${e.detail || e.sans}` });
+  const sel = h('select', { 'aria-label': '행사 품목' }, h('option', { value: '' }, '품목 선택(거래처 · 상세상품)'), ...opts.map(o => h('option', { value: o.id }, o.text)));
+  const routes = [...L.online.fees.keys()].sort((a, b) => a.localeCompare(b, 'ko'));
+  const route = h('select', { 'aria-label': '온라인 구매처' }, h('option', { value: '' }, '온라인 구매처 선택'), ...routes.map(r => h('option', { value: r }, r)));
+  route.hidden = true; sel.onchange = () => { route.hidden = !sel.value.startsWith('online'); };
+  const from = h('input', { type: 'date', 'aria-label': '시작일' }), to = h('input', { type: 'date', 'aria-label': '종료일' });
+  const price = h('input', { type: 'number', min: '1', placeholder: '행사 단가(원)', size: 12 });
+  const label = h('input', { type: 'text', placeholder: '행사명(예: 블프)', size: 14 });
+  const msg = h('div', { class: 'muted' });
+  const add = h('button', { onclick: () => {
+    const o = opts.find(x => x.id === sel.value);
+    const c = checkPromo({ scope: o?.scope, owner: o?.scope === 'online' ? route.value : o?.owner, key: o?.key, from: from.value, to: to.value, price: price.value, label: label.value });
+    if (!c.ok) { msg.textContent = c.msg; msg.className = 'note bad'; return; }
+    if (c.promo.scope === 'online' && !c.promo.owner) { msg.textContent = '온라인은 구매처도 고르세요'; msg.className = 'note bad'; return; }
+    addPromo(state.decisions, c.promo); rebuild(); render();
+  } }, '행사 추가');
+  const list = promoList(state.decisions), now = state.outDate;
+  const nameOf = p => { const o = opts.find(x => x.scope === p.scope && x.key === p.key && (p.scope === 'online' || x.owner === p.owner)); return (p.scope === 'online' ? `[온라인·${p.owner}] ` : '') + (o?.text.replace(/ \(단가.*$/, '') || p.key); };
+  return h('div', { class: 'card' }, h('h3', {}, '🏷️ 행사·프로모션 (기간 + 할인가)'),
+    h('p', { class: 'muted' }, '위탁사·공구는 발주일이, 온라인은 주문일이 기간 안이면 그 단가로 변환·정산합니다. 기간 밖이면 원래 기준 단가를 씁니다. 원본 발주통합·학습값은 바뀌지 않고, 이 화면의 입력은 이번 작업에만 적용돼요.'),
+    h('div', { class: 'row' }, sel, route, from, h('span', {}, '~'), to, price, label, add), msg,
+    list.length ? h('table', {}, h('thead', {}, h('tr', {}, ...['품목', '기간', '행사 단가', '행사명', '이번 발주일', ''].map(t => h('th', {}, t)))),
+      h('tbody', {}, list.map(p => h('tr', {}, h('td', {}, nameOf(p)), h('td', {}, `${p.from} ~ ${p.to}`), h('td', { class: 'n' }, fmt(p.price)), h('td', {}, p.label),
+        h('td', {}, p.scope === 'vendor' ? h('span', { class: `tag ${promoActive(p, now) ? 'ok' : 'warn'}` }, promoActive(p, now) ? '적용 중' : '기간 밖') : h('span', { class: 'muted' }, '주문일 기준')),
+        h('td', {}, h('button', { class: 'ghost', onclick: () => { removePromo(state.decisions, p.id); rebuild(); render(); } }, '삭제')))))) : h('p', { class: 'muted' }, '등록된 행사 없음'));
 }
 
 function paneConvert(pane) {
@@ -245,7 +347,7 @@ function paneConvert(pane) {
     h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...['파일', '채널', '거래처', '읽음', '변환', '보류', '상태'].map(t => h('th', { class: ['읽음', '변환', '보류'].includes(t) ? 'n' : '' }, t)))),
       h('tbody', {}, P.fileStats.filter(s => !['base', 'sample'].includes(s.status)).map(s => h('tr', {}, h('td', {}, s.name), h('td', {}, s.channel || ''), h('td', {}, s.vendor || ''),
         h('td', { class: 'n' }, s.read == null ? '미확정' : fmt(s.read)), h('td', { class: 'n' }, fmt(s.converted)), h('td', { class: 'n' }, fmt(s.held)),
-        h('td', {}, h('span', { class: `tag ${s.status === 'ok' ? 'ok' : 'warn'}` }, { ok: '정상', duplicate: '중복', 'held-file': '거래처 확인', unclassified: '분류 불가', skipped: '제외' }[s.status] || s.status), s.note ? h('div', { class: 'muted' }, s.note) : null))))))));
+        h('td', {}, h('span', { class: `tag ${s.status === 'ok' ? 'ok' : 'warn'}` }, { ok: '정상', duplicate: '중복', 'held-file': '거래처 확인', unclassified: '분류 불가', skipped: '제외' }[s.status] || s.status), s.note ? h('div', { class: 'muted' }, s.note) : null, s.diag?.length ? h('ul', { class: 'muted' }, s.diag.map(t => h('li', {}, t))) : null))))))));
   const chRows = CHANNELS.map(ch => h('tr', {}, h('td', {}, ch), h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].rows)), h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].qty)),
     h('td', { class: 'n' }, fmt(P.stats.perChannel[ch].pcs)), h('td', { class: 'n' }, fmt(P.holds.filter(x => x.channel === ch).length))));
   pane.append(h('div', { class: 'card' }, h('h3', {}, '채널별'), h('table', {}, h('thead', {}, h('tr', {}, ...['채널', '행', '수량', '수량(알)', '보류'].map((t, i) => h('th', { class: i ? 'n' : '' }, t)))), h('tbody', {}, chRows)),
@@ -326,18 +428,88 @@ function fixedCard() {
     h('ul', {}, ids.map(k => h('li', {}, name(k), ' ', h('button', { class: 'ghost', onclick: () => { clearFix(state.decisions, k); rebuild(); render(); } }, '되돌리기')))));
 }
 
+// ── 구성 나누기(세트 한 줄 → 여러 품목) + 신제품 직접 추가 ───────────────
+const newEntries = () => Object.values(state.decisions.newItems || {}).map(n => toEntry(n));
+const allKeys = () => new Set([...state.learn.online.entries.keys(), ...[...state.learn.vendors.values()].flatMap(v => [...v.entries.keys()]), ...Object.keys(state.decisions.newItems || {})]);
+const allProducts = () => [...new Set([...state.learn.online.entries.values(), ...[...state.learn.vendors.values()].flatMap(v => [...v.entries.values()]), ...newEntries()].map(e => e.product).filter(Boolean))].sort();
+
+function compBox(x) {
+  const comps = (() => { const a = parseComposition(x.option); return a.length ? a : parseComposition(x.item); })();
+  const isSet = /복수 품목|세트|쇼핑백이 함께|옵션에 상세상품 열거|세트\(\+\)/.test(x.reason);
+  if (!comps.length && !isSet) return null;
+  const slots = state.slots[x.id] ??= (comps.length ? comps : [{}, {}]).map(() => ({ key: '', mult: 1 }));
+  const cat = [...catalogFor(x), ...newEntries()];
+  const bulk = /벌크/.test(x.item || '');
+  const rerender = () => render();
+  const rows = slots.map((sl, i) => {
+    const sel = h('select', { 'aria-label': `구성 ${i + 1} 품목`, onchange: e => { sl.key = e.target.value; rerender(); } },
+      h('option', { value: '' }, '품목 고르기…'), ...cat.map(e => h('option', { value: e.key, selected: e.key === sl.key }, `${e._new ? '🆕 ' : ''}${e.detail}`)));
+    const mult = h('input', { type: 'number', min: '1', step: '1', value: String(sl.mult), 'aria-label': `구성 ${i + 1} 배수`, onchange: e => { sl.mult = Math.max(1, Math.round(+e.target.value || 1)); rerender(); } });
+    const draft = state.newDraft?.id === x.id && state.newDraft.slot === i ? newItemForm(x, i, slots) : null;
+    return h('div', { class: 'compslot' }, h('b', {}, `칸 ${i + 1}`), comps[i] ? h('span', { class: 'muted' }, ` (${comps[i].text})`) : null, ' ', sel, ' ', h('span', { class: 'muted' }, '× '), mult,
+      ' ', h('button', { class: 'ghost', onclick: () => { state.newDraft = { id: x.id, slot: i, ...suggestItem(comps[i] || { name: '' }, { bulk, known: cat }) }; rerender(); } }, '➕ 목록에 없는 새 품목 추가'), draft);
+  });
+  const ready = multiReady(slots);
+  return h('details', { open: true, class: 'fixbox' }, h('summary', {}, h('b', {}, `🧩 구성 나누기: ${slots.length}칸에 품목을 하나씩 고르세요`)),
+    h('div', { class: 'muted' }, '각 칸이 발주통합의 한 줄이 돼요. "× 숫자"는 주문 수량에 곱하는 개수예요(대부분 1).'), ...rows,
+    h('div', { class: 'row' },
+      h('button', { class: 'ghost', onclick: () => { slots.push({ key: '', mult: 1 }); rerender(); } }, '칸 추가'),
+      slots.length > 2 ? h('button', { class: 'ghost', onclick: () => { slots.pop(); rerender(); } }, '칸 삭제') : null,
+      h('button', { disabled: !ready, onclick: () => { state.decisions.multi[x.id] = slots.map(sl => ({ key: sl.key, mult: sl.mult })); log(`구성 직접 지정 ${slots.length}품목 적용`); rebuild(); render(); } }, ready ? '구성 적용' : '모든 칸을 고르면 적용할 수 있어요')));
+}
+
+function newItemForm(x, slot, slots) {
+  const d = state.newDraft;
+  const f = {
+    sans: h('input', { type: 'text', value: d.sans, size: 16, 'aria-label': '상세상품명' }),
+    product: h('input', { type: 'text', value: d.product, size: 12, list: 'product-list', 'aria-label': '제품명' }),
+    units: h('input', { type: 'number', min: '1', value: String(d.units), 'aria-label': '입수' }),
+    price: h('input', { type: 'number', min: '1', value: String(d.price ?? ''), placeholder: '위탁사만(선택)', 'aria-label': '단가' }),
+  };
+  const msg = h('div', { class: 'muted' }, '발주DB에 없는 신제품이에요. 이름은 기존 품목처럼 "벌크-20블랙"(벌크) 또는 "블랙20개입"(박스)로 쓰세요. "벌크-"로 시작하면 벌크로 처리돼요.');
+  const dl = h('datalist', { id: 'product-list' }, ...allProducts().map(p => h('option', { value: p })));
+  return h('div', { class: 'newitem' }, dl, h('b', {}, '🆕 새 품목 추가 '),
+    h('label', { class: 'f' }, '상세상품명', f.sans), h('label', { class: 'f' }, '제품명', f.product), h('label', { class: 'f' }, '입수(낱개)', f.units),
+    h('label', { class: 'f' }, '단가(원)', f.price), msg,
+    h('button', { onclick: () => {
+      const c = checkNewItem({ sans: f.sans.value, product: f.product.value, units: f.units.value, price: f.price.value }, allKeys());
+      if (!c.ok) { msg.textContent = c.msg; msg.className = 'note bad'; return; }
+      state.decisions.newItems[c.item.key] = c.item; slots[slot].key = c.item.key; state.newDraft = null;
+      log(`신규 품목 추가: ${c.item.sans}`); render();
+    } }, '추가하고 이 칸에 넣기'), ' ', h('button', { class: 'ghost', onclick: () => { state.newDraft = null; render(); } }, '취소'));
+}
+
+// 직접 추가한 신규 품목 목록(삭제하면 이 품목을 쓰던 지정도 함께 풀림)
+function newItemsCard() {
+  const items = Object.values(state.decisions.newItems || {});
+  if (!items.length) return null;
+  const used = k => Object.values(state.decisions.multi).some(sl => sl.some(s => s.key === k)) || Object.values(state.decisions.manual).includes(k);
+  return h('div', { class: 'card' }, h('h3', {}, `🆕 화면에서 추가한 신규 품목 ${items.length}건`),
+    h('p', { class: 'muted' }, '발주DB 파일에는 저장되지 않아요. 이번 작업에서만 쓰이고, 결과 파일 비고에 "신규 품목 직접 추가"로 남아요. 발주DB에 정식 등록하면 다음부터 자동 인식돼요.'),
+    h('ul', {}, items.map(n => h('li', {}, `${n.sans} · 제품명 ${n.product} · 입수 ${n.units} · ${n.bulk ? '벌크' : '박스'}${n.price ? ` · 단가 ${n.price}원` : ''}${used(n.key) ? ' (사용 중)' : ''} `,
+      h('button', { class: 'ghost', onclick: () => {
+        delete state.decisions.newItems[n.key];
+        for (const [id, sl] of Object.entries(state.decisions.multi)) if (sl.some(s => s.key === n.key)) delete state.decisions.multi[id];
+        for (const [id, k] of Object.entries(state.decisions.manual)) if (k === n.key) delete state.decisions.manual[id];
+        for (const sl of Object.values(state.slots)) for (const s of sl) if (s.key === n.key) s.key = '';
+        rebuild(); render();
+      } }, '삭제')))));
+}
+
 function paneHolds(pane) {
   const P = state.plan;
   pane.append(h('div', { class: 'card' }, h('h2', {}, '4. 보류 처리'),
     h('p', { class: 'muted' }, '세트·사은품·복수 품목·입수 충돌·이력 없는 품목은 자동 변환하지 않습니다. 직접 지정하거나 제안을 승인하면 즉시 반영됩니다.')));
   const fc = fixedCard(); if (fc) pane.append(fc);
+  const nc = newItemsCard(); if (nc) pane.append(nc);
   if (!P.holds.length) { pane.append(h('div', { class: 'note ok' }, '보류 건이 없습니다. 발주통합을 만들 수 있습니다.')); pane.append(h('button', { onclick: () => { state.step = 'export'; render(); } }, '다음: 발주통합 만들기')); return; }
   const rows = P.holds.map(x => {
     const act = h('td', {});
     if (x.kind === 'row' && state.learn) {
-      const cat = catalogFor(x);
+      const cat = [...catalogFor(x), ...newEntries()];
+      const cb = compBox(x); if (cb) act.append(cb);
       if (cat.length) act.append(h('select', { onchange: e => { if (e.target.value) { state.decisions.manual[x.id] = e.target.value; rebuild(); render(); } } },
-        h('option', { value: '' }, '품목 직접 지정…'), ...cat.map(e => h('option', { value: e.key }, e.detail))));
+        h('option', { value: '' }, '품목 한 가지로 지정…'), ...cat.map(e => h('option', { value: e.key }, `${e._new ? '🆕 ' : ''}${e.detail}`))));
       if (x.suggest) act.append(h('button', { class: 'ghost', onclick: () => { state.decisions.accept[x.id] = true; rebuild(); render(); } }, `제안 승인: ${x.suggest.sans}`));
     }
     const fk = fixKind(x);

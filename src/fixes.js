@@ -1,3 +1,4 @@
+import { toSerial } from './util.js';
 // 화면에서 바로 고치기: 엑셀을 열지 않고 비어 있거나 틀린 값을 앱 안에서 입력한다.
 // 입력값은 decisions.fix 에만 저장하고(원본 파일 객체는 바꾸지 않음), 변환·최종 검증 직전에 사본에만 적용한다.
 //  decisions.fix[보류ID]       = { qty?: 수량, pay?: 판매가(총 결제금액, 원), price?: 개당 단가(원) }
@@ -37,16 +38,41 @@ export function setFix(decisions, hold, kind, value) {
 export function clearFix(decisions, id) { if (decisions.fix) delete decisions.fix[id]; }
 
 // 사본 만들기: 파일 행(수량·결제금액·단가 힌트)과 학습 수수료율에만 입력값을 얹는다.
-export function applyFixes(learn, files, decisions) {
-  const fx = decisions?.fix;
-  if (!fx || !Object.keys(fx).length) return { learn, files, applied: 0 };
+export function applyFixes(learn, files, decisions, outDate) {
+  const fx = decisions?.fix || {};
   let applied = 0, L = learn;
+  // 2단계에서 직접 고친 기준(발주DB 학습값 위에 덮어쓰기): 거래처·온라인 품목의 제품명·입수·단가, 구매처 수수료율
+  const ed = decisions?.dbEdit;
+  if (ed && (Object.keys(ed.vendor || {}).length || Object.keys(ed.online || {}).length || Object.keys(ed.fee || {}).length)) {
+    const patch = (entries, edits) => {
+      const m = new Map(entries);
+      for (const [k, pt] of Object.entries(edits || {})) { const e = m.get(k); if (e) { m.set(k, { ...e, ...pt, _edited: true, _orig: { product: e.product, units: e.units, price: e.price } }); applied++; } }
+      return m;
+    };
+    const vendors = new Map(learn.vendors);
+    for (const [norm, edits] of Object.entries(ed.vendor || {})) { const v = vendors.get(norm); if (v) vendors.set(norm, { ...v, entries: patch(v.entries, edits) }); }
+    const fees = new Map(learn.online.fees);
+    for (const [route, rate] of Object.entries(ed.fee || {})) if (rate > 0) { fees.set(route, rate); applied++; }
+    L = { ...learn, vendors, online: { ...learn.online, entries: patch(learn.online.entries, ed.online), fees } };
+  }
+  // 행사 기간·할인가(위탁사·공구): 발주일이 기간 안이면 해당 품목 단가를 행사가로 덮어쓴다
+  const pv = promoList(decisions).filter(p => p.scope === 'vendor' && promoActive(p, outDate));
+  if (pv.length) {
+    const vendors = new Map(L.vendors);
+    for (const p of pv) {
+      const v = vendors.get(p.owner), e = v?.entries.get(p.key); if (!e) continue;
+      const m = new Map(v.entries); m.set(p.key, { ...e, price: p.price, _promo: p.label, _orig: e._orig || { product: e.product, units: e.units, price: e.price } });
+      vendors.set(p.owner, { ...v, entries: m }); applied++;
+    }
+    L = { ...L, vendors };
+  }
   const fees = Object.entries(fx).filter(([k, v]) => k.startsWith('fee|') && pos(v?.rate));
   if (fees.length) {
-    const m = new Map(learn.online.fees);
+    const m = new Map(L.online.fees);
     for (const [k, v] of fees) { m.set(k.slice(4), v.rate); applied++; }
-    L = { ...learn, online: { ...learn.online, fees: m } };
+    L = { ...L, online: { ...L.online, fees: m } };
   }
+  if (!Object.keys(fx).length) return { learn: L, files, applied };
   const out = files.map(f => {
     const id8 = f.hash.slice(0, 8);
     let touched = false;
@@ -64,3 +90,54 @@ export function applyFixes(learn, files, decisions) {
   });
   return { learn: L, files: out, applied };
 }
+
+// ── 2단계 기준 수정(발주DB 학습값 덮어쓰기) ─────────────────────────
+//  decisions.dbEdit = { vendor: { 거래처norm: { 품목key: { product?, units?, price? } } }, online: { 품목key: {...} }, fee: { 구매처: 수수료율 } }
+export function checkDbEdit(raw) {
+  const out = {};
+  if (raw.product != null && String(raw.product).trim() !== '') out.product = String(raw.product).trim();
+  if (raw.units != null && String(raw.units).trim() !== '') {
+    const u = Number(String(raw.units).replace(/[,\s]/g, ''));
+    if (!Number.isInteger(u) || u < 1 || u > 100000) return { ok: false, msg: '입수는 1 이상의 정수로 입력하세요.' };
+    out.units = u;
+  }
+  if (raw.price != null && String(raw.price).trim() !== '') {
+    const p = Number(String(raw.price).replace(/[,\s원]/g, ''));
+    if (!Number.isFinite(p) || p < 1 || p > 100000000) return { ok: false, msg: '단가는 1원 이상의 숫자로 입력하세요.' };
+    out.price = Math.round(p);
+  }
+  return Object.keys(out).length ? { ok: true, patch: out } : { ok: false, msg: '바꿀 값을 입력하세요.' };
+}
+export function setDbEdit(decisions, scope, key, patch, vendorNorm) {
+  const ed = (decisions.dbEdit ??= { vendor: {}, online: {}, fee: {} });
+  if (scope === 'vendor') { ed.vendor[vendorNorm] ??= {}; ed.vendor[vendorNorm][key] = { ...(ed.vendor[vendorNorm][key] || {}), ...patch }; }
+  else ed.online[key] = { ...(ed.online[key] || {}), ...patch };
+}
+export function clearDbEdit(decisions, scope, key, vendorNorm) {
+  const ed = decisions.dbEdit; if (!ed) return;
+  if (scope === 'vendor') { if (ed.vendor[vendorNorm]) { delete ed.vendor[vendorNorm][key]; if (!Object.keys(ed.vendor[vendorNorm]).length) delete ed.vendor[vendorNorm]; } }
+  else if (scope === 'fee') delete ed.fee[key];
+  else delete ed.online[key];
+}
+export function setFeeEdit(decisions, route, rate) { (decisions.dbEdit ??= { vendor: {}, online: {}, fee: {} }).fee[route] = rate; }
+export function countDbEdits(decisions) {
+  const ed = decisions?.dbEdit; if (!ed) return 0;
+  return Object.values(ed.vendor || {}).reduce((a, m) => a + Object.keys(m).length, 0) + Object.keys(ed.online || {}).length + Object.keys(ed.fee || {}).length;
+}
+
+// ── 행사·프로모션(기간 + 할인가) ────────────────────────────────────
+//  decisions.promo = [{ id, scope:'vendor'|'online', owner(거래처norm | 온라인 구매처), key(품목 키), from, to('YYYY-MM-DD'), price(개당), label }]
+export const promoList = d => (Array.isArray(d?.promo) ? d.promo : []);
+const iso = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? toSerial(+m[1], +m[2], +m[3]) : null; };
+export const promoActive = (p, serial) => { const a = iso(p.from), b = iso(p.to); return serial != null && a != null && b != null && serial >= a && serial <= b; };
+export function checkPromo(raw) {
+  const price = Math.round(Number(raw.price));
+  if (!raw.key) return { ok: false, msg: '품목을 고르세요' };
+  if (!(price > 0)) return { ok: false, msg: '할인가는 1원 이상 숫자로 입력하세요' };
+  const a = iso(raw.from), b = iso(raw.to);
+  if (a == null || b == null) return { ok: false, msg: '시작일·종료일을 모두 입력하세요' };
+  if (a > b) return { ok: false, msg: '종료일이 시작일보다 빨라요' };
+  return { ok: true, promo: { scope: raw.scope, owner: raw.owner || '', key: raw.key, from: raw.from, to: raw.to, price, label: String(raw.label || '행사').trim() || '행사' } };
+}
+export function addPromo(decisions, p) { (decisions.promo ??= []).push({ ...p, id: `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}` }); }
+export function removePromo(decisions, id) { decisions.promo = promoList(decisions).filter(p => p.id !== id); }

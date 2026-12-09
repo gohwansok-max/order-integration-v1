@@ -25,7 +25,7 @@ export async function runFinal({ learn, plan, files, ctx }) {
   const packing = await makePackingXlsx(plan.invoice, { outDate: ctx.outDate, fp8 });
   const bytes = { workbook: wb.bytes, invoice, packing };
   const result = await verifyBundle({ learn, plan, files, bytes, opt: {
-    approvals: ctx.approvals, mergeSamePerson: ctx.mergeSamePerson, invoiceChannels: ctx.invoiceChannels, shipped: ctx.shipped, sender: ctx.sender, fp8 } });
+    approvals: ctx.approvals, mergeSamePerson: ctx.mergeSamePerson, invoiceChannels: ctx.invoiceChannels, shipped: ctx.shipped, sender: ctx.sender, fp8, newItems: ctx.decisions?.newItems } });
   if (wb.report.check.problems.length) {
     result.checks.push({ id: 'selfcheck', title: '발주통합 자체 점검(다른 파트 동일성 등)', fix: '5단계 발주통합 만들기', status: 'fail', counts: {},
       items: wb.report.check.problems.map(m => ({ level: 'fail', msg: m })) });
