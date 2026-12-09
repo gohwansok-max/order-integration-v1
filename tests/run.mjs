@@ -66,6 +66,13 @@ await t('파일 종류: 카페24/기준/송장샘플/거래처/미분류', () =>
   eq(parsed['가상업체B_코엔에프유한회사_20261207.xlsx'].format, 'supply'); eq(parsed['가상업체A_발송장.xlsx'].format, 'lotte');
   eq(parsed['가상_알수없는양식.xlsx'].kind, 'unknown');
 });
+await t('미드밀형 발주서(받는고객·받는핸드폰·받는주소·품명·옵션·주문수량, 보조 시트 상품코드)를 공급사 포맷으로 인식', async () => {
+  const f = 'examples/가상미드밀_발주서_261209.xlsx';
+  const p = await readInput({ name: path.basename(f), bytes: new Uint8Array(fs.readFileSync(path.join(here, '..', f))) }, { yearRef: 2026 });
+  eq(p.kind, 'vendor'); eq(p.format, 'supply'); eq(p.rows.length, 3, '3행 모두 읽음');
+  ok(p.sheetsSkipped.includes('상품코드'), '상품코드 시트는 건너뜀');
+  const r = p.rows[1]; eq(r.recipient, '가상고객2'); eq(r.qty, 2); eq(r.phone, '01000000002'); eq(r.zip, '48000'); ok(/가상제품 B/.test(r.name), '품명');
+});
 await t('양식 템플릿의 보조 시트(발주월)는 건너뜀', () => ok(parsed['가상업체A_발주서_261207.xlsx'].sheetsSkipped.includes('발주월'), '건너뜀 목록'));
 await t('송장 샘플에서 송하인 읽기', () => eq(parsed['가상_B-type샘플.xlsx'].sender.name, '가상송하인(유)'));
 await t('공구는 설정한 거래처만, 나머지는 위탁사', () => {
