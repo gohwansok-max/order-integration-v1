@@ -171,6 +171,7 @@ src/invoice.js                롯데 B-type XLSX·보류내역 XLSX 작성, 다�
 src/pack.js                   공장 택배실용 포장리스트 XLSX(근사 양식), 품목 합계
 src/verify.js                 출고 전 최종 검증: 내보낸 XLSX 재읽기 대조, 통과/확인 필요/실패 판정
 src/fixes.js                  화면에서 바로 고치기(수량·결제금액·단가·수수료율) + 2단계 기준 수정(dbEdit) + 행사·프로모션(기간·할인가, promo). 사본에만 적용, 원본 불변
+src/version.js                화면 상단 버전 표시(PR마다 no=v1.PR번호·date·note와 CHANGES를 함께 갱신)
 src/newitems.js               신제품 추가·세트 구성(A+B+C) 칸 나누기
 src/plain.js                  보류 사유·검증 문구를 "무슨 일/왜/어떻게 하면 되나요" 쉬운 말로 변환(원문은 접어서 표시, 모르는 문구는 캡처 안내)
 src/final.js                  같은 회차 3개 파일 생성·회차 코드·검증 대조표

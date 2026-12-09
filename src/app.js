@@ -1,6 +1,7 @@
 // 화면: 스튜디오식 단계 진행(파일 투입 → 학습 → 변환 → 보류 처리 → 발주통합 → 송장). 서버 전송·저장 없음.
 import { learnWorkbook, CHANNELS } from './learn.js';
 import { readInput } from './parse.js';
+import { VERSION, CHANGES } from './version.js';
 import { buildPlan, rowKey } from './build.js';
 import { runFinal, makeFingerprint } from './final.js';
 import { exportWorkbook } from './export.js';
@@ -752,3 +753,10 @@ function paneFinal(pane) {
 
 render();
 log('준비됨 — 파일을 끌어다 놓으세요');
+
+// 버전 표시(상단 제목 옆). 마우스를 올리면 최근 변경 이력이 보인다.
+{
+  const el = document.getElementById('ver');
+  if (el) { el.textContent = `${VERSION.no} · ${VERSION.date}`; el.title = CHANGES.map(c => `${c.no} ${c.date} ${c.note}`).join('\n'); }
+  document.title = `발주통합 ${VERSION.no}`;
+}
