@@ -146,6 +146,9 @@ export function resolveItem(q, index, fallbackIndex) {
 
 function conflictCheck(res, q) {
   const e = res.lines[0].entry;
+  // 상품명에 적힌 벌크 개수(벌크-50터닝워터의 50)가 발주DB 입수와 같으면, 파일의 입수 열 값이 달라도 상품명을 믿고 변환한다.
+  const nameBulkN = (/벌크-?(\d+)/.exec(squash(clean(q.name || ''))) || [])[1];
+  if (e.bulk && nameBulkN && +nameBulkN === e.units) return res;
   if (q.unitsHint && e.units && q.unitsHint !== e.units && res.lines.length === 1) {
     return { ok: false, reason: `입수 불일치: 파일 ${q.unitsHint} / 발주DB ${e.units} (${e.sans})` };
   }
