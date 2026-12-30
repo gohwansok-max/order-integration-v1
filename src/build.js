@@ -118,7 +118,7 @@ export function buildPlan(learn, files, opt) {
       const e = lookupEntry(manualKey, index, fallback, dec);
       if (e) return { ok: true, lines: [{ entry: e, mult: 1 }], notes: ['수동 지정', ...(e._new ? [`신규 품목 직접 추가: ${e.sans}`] : [])] };
     }
-    const res = resolveItem({ name: r.name, option: r.option, unitsHint: r.unitsHint }, index, fallback);
+    const res = resolveItem({ name: r.name, option: r.option, unitsHint: r.unitsHint, qty: r.qty }, index, fallback);
     if (!res.ok && res.suggest && dec.accept?.[holdId]) {
       const e = [...(fallback?.catalog.values() || [])].find(x => x.sans === res.suggest.sans);
       if (e) return { ok: true, lines: [{ entry: e, mult: 1 }], notes: ['제안 승인'] };
