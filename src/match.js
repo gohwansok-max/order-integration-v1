@@ -80,7 +80,9 @@ export function resolveItem(q, index, fallbackIndex) {
   }
 
   // 3) 특징 추출
-  const f = features(`${name} ${option}`);
+  let f = features(`${name} ${option}`);
+  // 상품명이 '맛A / 맛B …' 선택지 나열이고 옵션 값이 그중 하나(맛 1개)만 가리키면, 선택된 옵션 값만 기준으로 판단
+  if (/[\/／]/.test(name) && f.cores.length > 1) { const fo = features(optVal); if (fo.cores.length === 1) f = fo; }
   if (f.gift) return { ok: false, reason: '사은품/증정/샘플 문구 포함 — 구성 확인 필요' };
   let cores = f.cores.filter(c => c !== '블랙쇼핑백' && c !== '쇼핑백');
   const bag = f.cores.filter(c => c === '블랙쇼핑백' || c === '쇼핑백');
