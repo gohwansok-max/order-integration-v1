@@ -150,6 +150,8 @@ export function resolveItem(q, index, fallbackIndex) {
 function conflictCheck(res, q) {
   const e = res.lines[0].entry;
   // 상품명에 적힌 벌크 개수(벌크-50터닝워터의 50)가 발주DB 입수와 같으면, 파일의 입수 열 값이 달라도 상품명을 믿고 변환한다.
+  // 파일의 입수 열이 '주문수량 × DB 입수'(주문 총 개수)와 같으면 불일치가 아니다(예: 블랙 2박스, 파일 60 / DB 30).
+  if (q.qty > 0 && q.unitsHint && e.units && q.unitsHint === q.qty * e.units) return res;
   const nameBulkN = (/벌크-?(\d+)/.exec(squash(clean(q.name || ''))) || [])[1];
   if (e.bulk && nameBulkN && +nameBulkN === e.units) return res;
   if (q.unitsHint && e.units && q.unitsHint !== e.units && res.lines.length === 1) {
