@@ -19,7 +19,7 @@ export const SETTINGS = {
   shipRule: { threshold: 30000, fee: 3000 },
   // 발주DB에서 수수료율을 학습하지 못한 온라인 구매처의 기본 수수료율(소수: 0.01 = 1%). 발주DB에 학습된 값이 있으면 그쪽이 우선.
   // PC쇼핑몰 1% (2026-12-30 요청)
-  feeDefaults: { 'PC쇼핑몰': 0.01 },
+  feeDefaults: { 'PC쇼핑몰': 0.01, '카카오톡 스토어': 0.01, '네이버 페이': 0.06 },
   defaultCourier: '롯데택배',
   senderName: '코엔에프(유)',
   // 알려진 파일명 접두어(거래처 판별 시 무시)

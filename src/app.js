@@ -453,7 +453,13 @@ function compBox(x) {
   // 칸 이름(예: 블랙20)과 이름·수량이 같은 품목이 딱 하나면 자동으로 채움(여러 개거나 없으면 사용자가 고름)
   if (freshSlots && comps.length) {
     comps.forEach((c, i) => {
-      if (c.n == null || !slots[i]) return;
+      if (!slots[i]) return;
+      if (c.n == null) { // 수량 표기가 없는 칸(예: 꿀유자차): 칸 이름에 품목 이름(유자차)이 들어 있는 같은 종류 품목이 하나뿐이면 선택
+        const cn = squash(c.name);
+        const hs = cat.filter(e => !e._new && !e.irregular && !!e.bulk === bulk && e.core && cn.includes(squash(e.core)));
+        if (hs.length === 1) slots[i].key = hs[0].key;
+        return;
+      }
       const want = squash(bulk ? `벌크-${c.n}${c.name}` : `${c.name}${c.n}개입`);
       const hit = cat.filter(e => !e._new && squash(e.sans || e.detail || '') === want);
       if (hit.length === 1) slots[i].key = hit[0].key;
