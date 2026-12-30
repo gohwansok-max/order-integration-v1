@@ -474,9 +474,24 @@ function compBox(x) {
     rebuild(); render(); return true;
   };
   const rerender = () => { if (!apply()) render(); };
+  // 드롭다운 정렬: 칸 이름(블랙20)이나 주문 문구와 비슷한 품목(이름·입수·벌크 여부)을 위로 올림(나머지는 원래 순서)
+  const hint = squash(`${x.option || ''} ${x.item || ''}`);
+  const hintNums = new Set(hint.match(/\d+/g) || []);
+  const scoreOf = (e, c) => {
+    const core = squash(e.core || '');
+    const name = c ? squash(c.name) : '';
+    let s = 0;
+    if (core && name) { if (core === name) s += 100; else if (core.includes(name) || name.includes(core)) s += 50; }
+    else if (core && hint.includes(core)) s += 40;
+    if (c && c.n != null && e.units === c.n) s += 20;
+    if (e.units && hintNums.has(String(e.units))) s += 10;
+    if (!!e.bulk === bulk) s += 5;
+    return s;
+  };
+  const sortedCat = i => cat.map((e, k) => ({ e, k, s: scoreOf(e, comps[i]) })).sort((p, q) => q.s - p.s || p.k - q.k).map(o => o.e);
   const rows = slots.map((sl, i) => {
     const sel = h('select', { 'aria-label': `구성 ${i + 1} 품목`, onchange: e => { sl.key = e.target.value; rerender(); } },
-      h('option', { value: '' }, '품목 고르기…'), ...cat.map(e => h('option', { value: e.key, selected: e.key === sl.key }, `${e._new ? '🆕 ' : ''}${e.detail}`)));
+      h('option', { value: '' }, '품목 고르기…'), ...sortedCat(i).map(e => h('option', { value: e.key, selected: e.key === sl.key }, `${e._new ? '🆕 ' : ''}${e.detail}`)));
     const mult = h('input', { type: 'number', min: '1', step: '1', value: String(sl.mult), 'aria-label': `구성 ${i + 1} 배수`, onchange: e => { sl.mult = Math.max(1, Math.round(+e.target.value || 1)); rerender(); } });
     const draft = state.newDraft?.id === x.id && state.newDraft.slot === i ? newItemForm(x, i, slots, rerender) : null;
     return h('div', { class: 'compslot' }, h('b', {}, `칸 ${i + 1}`), comps[i] ? h('span', { class: 'muted' }, ` (${comps[i].text})`) : null, ' ', sel, ' ', h('span', { class: 'muted' }, '× '), mult,
