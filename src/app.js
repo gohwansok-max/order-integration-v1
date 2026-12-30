@@ -8,6 +8,7 @@ import { exportWorkbook } from './export.js';
 import { makeInvoiceXlsx, makeHoldXlsx } from './invoice.js';
 import { toSerial, fromSerial, pad2, squash } from './util.js';
 import { SETTINGS } from './settings.js';
+import { features } from './match.js';
 import { parseComposition, suggestItem, checkNewItem, toEntry, multiReady } from './newitems.js';
 import { checkDbEdit, setDbEdit, clearDbEdit, setFeeEdit, countDbEdits } from './fixes.js';
 import { applyFixes, fixKind, checkFix, setFix, clearFix, promoList, promoActive, checkPromo, addPromo, removePromo } from './fixes.js';
@@ -465,6 +466,15 @@ function compBox(x) {
       if (hit.length === 1) slots[i].key = hit[0].key;
     });
     if (multiReady(slots)) setTimeout(() => { if (state.slots[x.id] === slots) apply(); }, 0);
+  }
+  // 구성(칸 이름)이 없는 보류: 옵션 문구의 종류·개수(예: '헤이즐넛 (30개입)', '[벌크] 블랙 100개')와 맞는 품목이 하나면 칸 1에 미리 선택
+  if (freshSlots && !comps.length && slots[0] && !slots[0].key) {
+    const ov = String(x.option || ''); const fo = features(ov.includes('=') ? ov.split('=').slice(1).join('=') : ov);
+    if (fo.cores.length === 1 && fo.counts.length) {
+      const N = Math.max(...fo.counts), b = fo.bulk || bulk;
+      const hs = cat.filter(e => !e._new && !e.irregular && !!e.bulk === b && e.units === N && squash(e.core || '') === squash(fo.cores[0]));
+      if (hs.length === 1) slots[0].key = hs[0].key;
+    }
   }
   const same = state.plan.holds.filter(y => y.kind === 'row' && y.id !== x.id && !(x.orderNo && y.orderNo === x.orderNo) && y.channel === x.channel && y.item === x.item && (y.option || '') === (x.option || '') && !state.decisions.multi[y.id]);
   const applyAll = state.applySame !== false;
