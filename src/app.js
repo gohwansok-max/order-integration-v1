@@ -446,9 +446,20 @@ function compBox(x) {
   const comps = (() => { const a = parseComposition(x.option); return a.length ? a : parseComposition(x.item); })();
   const isSet = /복수 품목|세트|쇼핑백이 함께|옵션에 상세상품 열거|세트\(\+\)/.test(x.reason);
   if (!comps.length && !isSet) return null;
+  const freshSlots = !state.slots[x.id];
   const slots = state.slots[x.id] ??= (comps.length ? comps : [{}, {}]).map(() => ({ key: '', mult: 1 }));
   const cat = [...catalogFor(x), ...newEntries()];
   const bulk = /벌크/.test(x.item || '');
+  // 칸 이름(예: 블랙20)과 이름·수량이 같은 품목이 딱 하나면 자동으로 채움(여러 개거나 없으면 사용자가 고름)
+  if (freshSlots && comps.length) {
+    comps.forEach((c, i) => {
+      if (c.n == null || !slots[i]) return;
+      const want = squash(bulk ? `벌크-${c.n}${c.name}` : `${c.name}${c.n}개입`);
+      const hit = cat.filter(e => !e._new && squash(e.sans || e.detail || '') === want);
+      if (hit.length === 1) slots[i].key = hit[0].key;
+    });
+    if (multiReady(slots)) setTimeout(() => { if (state.slots[x.id] === slots) apply(); }, 0);
+  }
   const same = state.plan.holds.filter(y => y.kind === 'row' && y.id !== x.id && !(x.orderNo && y.orderNo === x.orderNo) && y.channel === x.channel && y.item === x.item && (y.option || '') === (x.option || '') && !state.decisions.multi[y.id]);
   const applyAll = state.applySame !== false;
   // 모든 칸을 고르면 자동 적용 → 이 보류는 목록에서 사라지고 '완료' 카드로 옮겨진다
