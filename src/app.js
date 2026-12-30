@@ -569,6 +569,24 @@ function newItemsCard() {
       } }, '삭제')))));
 }
 
+// 보류 한 줄(상품명·옵션·수량·파일 입수)과 목록의 품목을 대조해 비슷한 순으로 정렬하고, 근거가 분명하면 best 로 돌려준다.
+function rankCat(x, cat) {
+  const f = features(`${x.item || ''} ${x.option || ''}`);
+  const nums = [...f.counts, ...(f.bulkN ? [f.bulkN] : [])];
+  const hint = Number(x.unitsHint) || null, qty = Number(x.qty) || 0;
+  const scored = cat.map((e, k) => {
+    let s = 0;
+    if (e.core && f.cores.includes(e.core)) s += 100;
+    if (!!e.bulk === !!f.bulk) s += 5; else s -= 20;
+    if (e.units && nums.includes(e.units)) s += 30;
+    if (hint && e.units && (hint === e.units || (qty > 0 && hint === qty * e.units))) s += 30;
+    return { e, k, s };
+  }).sort((p, q) => q.s - p.s || p.k - q.k);
+  const top = scored[0], second = scored[1];
+  const best = top && top.s >= 130 && (!second || second.s < top.s) && f.cores.length === 1 && !f.gift && !f.plus ? top.e : null;
+  return { list: scored.map(o => o.e), best };
+}
+
 function paneHolds(pane) {
   const P = state.plan;
   pane.append(h('div', { class: 'card' }, h('h2', {}, '4. 보류 처리'),
@@ -582,8 +600,14 @@ function paneHolds(pane) {
     if (x.kind === 'row' && state.learn) {
       const cat = [...catalogFor(x), ...newEntries()];
       const cb = compBox(x); if (cb) act.append(cb);
+      const rk = rankCat(x, cat);
       if (cat.length) act.append(h('select', { onchange: e => { if (e.target.value) { state.decisions.manual[x.id] = e.target.value; rebuild(); render(); } } },
-        h('option', { value: '' }, '품목 한 가지로 지정…'), ...cat.map(e => h('option', { value: e.key }, `${e._new ? '🆕 ' : ''}${e.detail}`))));
+        h('option', { value: '' }, '품목 한 가지로 지정…'), ...rk.list.map(e => h('option', { value: e.key, selected: rk.best === e }, `${e._new ? '🆕 ' : ''}${e.detail}`))));
+      // 상품·수량·입수가 목록의 품목 하나와 분명히 맞으면 자동으로 지정
+      if (rk.best && !(state.autoPicked ??= {})[x.id] && !state.decisions.manual[x.id]) {
+        state.autoPicked[x.id] = true;
+        setTimeout(() => { state.decisions.manual[x.id] = rk.best.key; log(`품목 자동 지정: ${rk.best.detail} (상품·수량·입수 대조)`); rebuild(); render(); }, 0);
+      }
       if (x.suggest) act.append(h('button', { class: 'ghost', onclick: () => { state.decisions.accept[x.id] = true; rebuild(); render(); } }, `제안 승인: ${x.suggest.sans}`));
     }
     const fk = fixKind(x);
