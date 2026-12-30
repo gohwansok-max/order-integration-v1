@@ -39,7 +39,7 @@ export function features(raw) {
     if (core === '블랙' && hits.includes('블랙쇼핑백') && !/블랙(?!쇼핑백)/.test(text)) continue;
     hits.push(core);
   }
-  const counts = [...text.matchAll(/(\d+)(?:개입|개|입)(?!\w*ml)/g)].map(m => +m[1]);
+  const counts = [...text.matchAll(/(\d+)(?:개입|개|입|ea)(?!\w*ml)/gi)].map(m => +m[1]);
   const bulkN = (/벌크-?(\d+)/.exec(text) || [])[1];
   return { text, cores: hits, counts, bulk: /벌크/.test(text), bulkN: bulkN ? +bulkN : null,
     gift: GIFT.test(text), plus: /\+/.test(text), lactic: /유산균/.test(text) };
@@ -109,8 +109,11 @@ export function resolveItem(q, index, fallbackIndex) {
   // 4) 입수 결정: 힌트(파일의 입수 열) > 문구 속 N개입(가장 큰 값) > 벌크-N
   const counts = [...f.counts];
   if (f.bulkN) counts.push(f.bulkN);
-  if (q.unitsHint) counts.unshift(q.unitsHint);
-  const N = counts.length ? (q.unitsHint || Math.max(...counts)) : null;
+  // 파일의 입수 열이 '문구 속 개수 × 주문수량'(주문 총 개수)이면 입수 열은 총량이므로 문구의 개수를 한 박스 입수로 본다(예: 디카페인 10ea × 2 = 20).
+  const textNs = [...f.counts, ...(f.bulkN ? [f.bulkN] : [])];
+  const uh = q.unitsHint && q.qty > 0 && textNs.some(n => n !== q.unitsHint && n * q.qty === q.unitsHint) ? null : q.unitsHint;
+  if (uh) counts.unshift(uh);
+  const N = counts.length ? (uh || Math.max(...counts)) : null;
 
   const key = squash(core);
   const sameCore = (index.byCore.get(key) || []);
@@ -130,7 +133,7 @@ export function resolveItem(q, index, fallbackIndex) {
     else if (N === 1 && boxes.length === 1) pick = boxes[0];
     else if (!boxN.length) {
       // 입수 환산 규칙(설정): N개 표기 = base개입 × (N/base) 박스. 파일의 입수 열(unitsHint)이 있으면 N과 같을 때만 적용.
-      const pr = (SETTINGS.packRules || []).find(x => x.core === core && x.count === N && (!q.unitsHint || q.unitsHint === N));
+      const pr = (SETTINGS.packRules || []).find(x => x.core === core && x.count === N && (!uh || uh === N));
       const base = pr ? boxes.filter(e => e.units === pr.base) : [];
       if (pr && base.length === 1) {
         const m = pr.count / pr.base;
