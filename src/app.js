@@ -46,7 +46,7 @@ const state = {
   slots: {}, multiInfo: {}, newDraft: null, editing: null, openDb: new Set(),
   outDate: toSerial(today.getFullYear(), today.getMonth() + 1, today.getDate()),
   weekOverride: null,
-  sender: { name: SETTINGS.senderName, phone: '', zip: '', addr: '' },
+  sender: { name: SETTINGS.senderName, phone: '1833-9450', zip: '', addr: '' }, // 지정송하인 전화번호 기본값(우편번호·주소는 비워 둠)
   invoiceChannels: [...CHANNELS], mergeSamePerson: false,
   exported: null, invoiceDone: false, allowPartial: false,
   approvals: { settlement: false, priceDiff: false }, packAck: {}, shipped: new Set(), final: null, finalError: null, allowReview: false,
