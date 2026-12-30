@@ -180,7 +180,7 @@ export function buildPlan(learn, files, opt) {
       if (!(r.qty > 0)) { holdRow(f, st, '온라인', r, '수량이 0이거나 숫자가 아님'); continue; }
       const res = resolve(f, r, idx.online, null, holdId);
       if (!res.ok) { holdRow(f, st, '온라인', r, res.reason, { suggest: res.suggest }); continue; }
-      const fee = fees.get(r.route);
+      const fee = fees.get(r.route) ?? SETTINGS.feeDefaults?.[r.route];
       if (fee === undefined) { holdRow(f, st, '온라인', r, `수수료율을 학습하지 못한 구매처: ${r.route || '(비어 있음)'}`); continue; }
       const sale = shares.has(r) ? shares.get(r) : r.pay > 0 ? r.pay : r.gross > 0 ? r.gross : null;
       if (sale == null && r.route !== '자사몰') { holdRow(f, st, '온라인', r, '판매가(총 실결제금액)를 알 수 없음'); continue; }
